@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you use OpenMX-cRPA, please cite this software and the underlying OpenMX, CWF and cRPA literature."
+title: "OpenMX-cRPA"
+type: software
+authors:
+  - family-names: Fukuda
+    given-names: Masahiro
+version: 0.1.0
+abstract: >-
+  Native constrained random-phase approximation for the CPU version of OpenMX.
+  Native PAO-based screening and complex effective interaction tensors in
+  closest Wannier functions. Original author-owned contributions are
+  GPL-3.0-or-later; see THIRD_PARTY_NOTICES.md for applicable third-party terms.

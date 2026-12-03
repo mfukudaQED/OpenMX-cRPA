@@ -1,0 +1,72 @@
+# Native Phase 2 calculation with Phase 1 physical input settings.
+System.CurrentDirectory     ./
+System.Name                 SrVO3_t2g
+level.of.stdout             1
+level.of.fileout            1
+DATA.PATH                   ./DFT_DATA19
+
+Species.Number              3
+<Definition.of.Atomic.Species
+ Sr  Sr10.0-s2p2d1  Sr_PBE19
+ V   V6.0-s2p2d2    V_PBE19
+ O   O5.0-s2p2d1    O_PBE19
+Definition.of.Atomic.Species>
+
+Atoms.Number                5
+Atoms.SpeciesAndCoordinates.Unit Frac
+<Atoms.SpeciesAndCoordinates
+ 1 Sr  0.00000000000000  0.00000000000000  0.00000000000000  5.0  5.0
+ 2 V   0.50000000000000  0.50000000000000  0.50000000000000  6.5  6.5
+ 3 O   0.50000000000000  0.50000000000000  0.00000000000000  3.0  3.0
+ 4 O   0.50000000000000  0.00000000000000  0.50000000000000  3.0  3.0
+ 5 O   0.00000000000000  0.50000000000000  0.50000000000000  3.0  3.0
+Atoms.SpeciesAndCoordinates>
+
+Atoms.UnitVectors.Unit       Ang
+<Atoms.UnitVectors
+ 3.84000  0.00000  0.00000
+ 0.00000  3.84000  0.00000
+ 0.00000  0.00000  3.84000
+Atoms.UnitVectors>
+
+scf.XcType                  GGA-PBE
+scf.SpinPolarization        off
+scf.SpinOrbit.Coupling      off
+scf.Hubbard.U               off
+scf.ElectronicTemperature   300.0
+scf.energycutoff            300.0
+scf.maxIter                 160
+scf.EigenvalueSolver        band
+scf.Generation.Kpoint       GCenter
+scf.Kgrid                   13 13 13
+scf.Mixing.Type             rmm-diisk
+scf.Init.Mixing.Weight      0.30
+scf.Min.Mixing.Weight       0.001
+scf.Max.Mixing.Weight       0.400
+scf.Mixing.History          20
+scf.Mixing.StartPulay       40
+scf.criterion               1.0e-8
+scf.restart                 off
+
+MD.Type                     nomd
+MD.maxIter                  1
+Band.dispersion             off
+Dos.fileout                 off
+HS.fileout                  on
+CWF.Calc                    on
+CWF.Guiding.Orbitals        AO
+CWF.Guiding.T2G             on
+CWF.T2G.Radial.First        0
+CWF.T2G.Radial.Second       1
+CWF.T2G.Weight.First        1.0
+CWF.T2G.Weight.Second       0.5
+CWF.window.function         Poly
+CWF.disentangling.Erange    -1.25 -1.10 1.51 1.70
+CWF.Dis.vs.H                on
+CWF.fileout.flag            off
+CWF.Wannier90.fileout       off
+CWF.Energy.Decomposition    off
+CWF.Plot.SuperCells         0 0 0
+
+CRPA.Calc                   on
+CRPA.Input                  crpa.in

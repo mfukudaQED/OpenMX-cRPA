@@ -1,0 +1,12 @@
+*.o
+*.mod
+*.scfout
+*.crpa.U
+*.cube
+*.amn
+*.mmn
+__pycache__/
+/native/openmx-derived/source/
+/build/
+/openmx
+/openmx.log
