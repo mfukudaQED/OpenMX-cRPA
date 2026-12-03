@@ -1,0 +1,67 @@
+# Nonmagnetic five-Cu-d-orbital benchmark; not a converged literature reproduction.
+System.CurrrentDirectory ./
+System.Name La2CuO4-CWF5-5k
+level.of.stdout 1
+level.of.fileout 1
+Species.Number 3
+<Definition.of.Atomic.Species
+ La La8.0-s3p2d2f1 La_PBE19
+ Cu Cu8.0S-s3p2d2f1 Cu_PBE19S
+ O O6.0-s2p2d1 O_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number 7
+Atoms.SpeciesAndCoordinates.Unit AU
+<Atoms.SpeciesAndCoordinates
+ 1 La 0.000000000000000 -0.000000000000000 9.038323443811269 5.5 5.5 0.0 0.0 0.0 0.0 1
+ 2 La -0.000000000000000 0.000000000000000 15.998101044747393 5.5 5.5 0.0 0.0 0.0 0.0 1
+ 3 Cu 0.000000000000000 0.000000000000000 0.000000000000000 5.5 5.5 0.0 0.0 0.0 0.0 1
+ 4 O 0.000000000000000 3.573190067266300 0.000000000000000 3.0 3.0 0.0 0.0 0.0 0.0 1
+ 5 O 3.573190067266300 0.000000000000000 0.000000000000000 3.0 3.0 0.0 0.0 0.0 0.0 1
+ 6 O 0.000000000000000 -0.000000000000000 4.643251830621510 3.0 3.0 0.0 0.0 0.0 0.0 1
+ 7 O -0.000000000000000 0.000000000000000 20.393172657937154 3.0 3.0 0.0 0.0 0.0 0.0 1
+Atoms.SpeciesAndCoordinates>
+Atoms.UnitVectors.Unit AU
+<Atoms.UnitVectors
+ -3.573190067266300 3.573190067266300 12.518212244279331
+ 3.573190067266300 -3.573190067266300 12.518212244279331
+ 3.573190067266300 3.573190067266300 -12.518212244279331
+Atoms.UnitVectors>
+scf.XcType GGA-PBE
+scf.SpinPolarization off
+scf.SpinOrbit.Coupling off
+scf.ElectronicTemperature 300.0
+# Real-space integration/density grid cutoff (Ry), NOT PW expansion cutoff.
+scf.energycutoff 300.0
+scf.maxIter 200
+scf.EigenvalueSolver band
+scf.Kgrid 5 5 5
+scf.Mixing.Type rmm-diisk
+scf.Init.Mixing.Weight 0.010
+scf.Min.Mixing.Weight 0.001
+scf.Max.Mixing.Weight 0.300
+scf.Mixing.History 30
+scf.Mixing.StartPulay 4
+scf.criterion 1.0e-8
+MD.Type nomd
+MD.maxIter 1
+Band.dispersion off
+CWF.Calc on
+CWF.Wannier90.fileout on
+CWF.Dis.vs.H on
+CWF.Guiding.Orbitals AO
+<CWF.Guiding.AOs
+ La 1s 0 2s 0 3s 0 1p 0 2p 0 1d 0 2d 0 1f 0
+ Cu 1s 0 2s 0 3s 0 1p 0 2p 0 1d 1 2d 0 1f 0
+ O 1s 0 2s 0 1p 0 2p 0 1d 0
+CWF.Guiding.AOs>
+CWF.window.function Poly
+# Fermi-relative edges (eV) used in the benchmark.
+CWF.disentangling.Erange -12.0 -10.0 3.0 6.0
+CWF.fileout.flag off
+DATA.PATH ./DFT_DATA19
+scf.restart off
+HS.fileout on
+
+# Native cRPA sidecar
+CRPA.Calc on
+CRPA.Input crpa.in

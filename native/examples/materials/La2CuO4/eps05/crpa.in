@@ -1,0 +1,51 @@
+# Static native cRPA benchmark input.
+CRPA.Calc                  on
+CRPA.Mode                  cRPA
+CRPA.Subspace.Method       weighted
+CRPA.Num.Bands             130
+CRPA.Qgrid                 5 5 5
+CRPA.Qzero.Split           2 2 2
+CRPA.Coulomb.Method        reciprocal
+CRPA.Coulomb.Cutoff.Ry     81.0
+CRPA.Coulomb.Factor        direct
+CRPA.Coulomb.Fourier.Grid  96 20 40
+CRPA.Coulomb.Fourier.Lmax  8
+CRPA.Coulomb.Fourier.DK    0.05
+CRPA.Product.Tolerance     1e-6
+CRPA.Product.CholeskyTrace 1e-6
+CRPA.Solver.Block          32
+CRPA.Qgroups               8
+CRPA.Cache.MiB             256
+CRPA.Transition.Block      256
+CRPA.Frequency.Tile        1
+CRPA.Frequency             0.0 0.0
+CRPA.Symmetry time_reversal_only
+CRPA.R                     -1 -1 -1
+CRPA.R                     -1 -1 0
+CRPA.R                     -1 -1 1
+CRPA.R                     -1 0 -1
+CRPA.R                     -1 0 0
+CRPA.R                     -1 0 1
+CRPA.R                     -1 1 -1
+CRPA.R                     -1 1 0
+CRPA.R                     -1 1 1
+CRPA.R                     0 -1 -1
+CRPA.R                     0 -1 0
+CRPA.R                     0 -1 1
+CRPA.R                     0 0 -1
+CRPA.R                     0 0 0
+CRPA.R                     0 0 1
+CRPA.R                     0 1 -1
+CRPA.R                     0 1 0
+CRPA.R                     0 1 1
+CRPA.R                     1 -1 -1
+CRPA.R                     1 -1 0
+CRPA.R                     1 -1 1
+CRPA.R                     1 0 -1
+CRPA.R                     1 0 0
+CRPA.R                     1 0 1
+CRPA.R                     1 1 -1
+CRPA.R                     1 1 0
+CRPA.R                     1 1 1
+
+CRPA.Dielectric.Cutoff.Ry 5.0
