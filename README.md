@@ -61,6 +61,18 @@ The calculation uses three V t2g CWFs, a 7³ main mesh, a 28³ auxiliary mesh, a
 
 Use the light example to learn the workflow; increase numerical cutoffs and meshes for quantitative material calculations. The supplied `production` input is an 80 Ry example.
 
+## Sample inputs
+
+The [material examples](native/examples/materials/README.md) provide static cRPA input files for three materials, with a choice of dielectric cutoffs at fixed Coulomb cutoff.
+
+| Material | OpenMX input (.dat) | cRPA inputs (dielectric cutoff in Ry) |
+|---|---|---|
+| SrVO3 | [SrVO3_t2g.dat](native/examples/SrVO3_t2g_reciprocal/SrVO3_t2g.dat) | [5](native/examples/materials/SrVO3/eps05/crpa.in), [10](native/examples/materials/SrVO3/eps10/crpa.in), [20](native/examples/materials/SrVO3/eps20/crpa.in), [40](native/examples/materials/SrVO3/eps40/crpa.in), [80](native/examples/materials/SrVO3/eps80/crpa.in) |
+| GaAs | [input.dat](native/examples/materials/GaAs/input.dat) | [10](native/examples/materials/GaAs/eps10/crpa.in), [20](native/examples/materials/GaAs/eps20/crpa.in), [40](native/examples/materials/GaAs/eps40/crpa.in), [80](native/examples/materials/GaAs/eps80/crpa.in) |
+| La2CuO4 | [input.dat](native/examples/materials/La2CuO4/input.dat) | [3](native/examples/materials/La2CuO4/eps03/crpa.in), [5](native/examples/materials/La2CuO4/eps05/crpa.in), [10](native/examples/materials/La2CuO4/eps10/crpa.in), [20](native/examples/materials/La2CuO4/eps20/crpa.in), [40](native/examples/materials/La2CuO4/eps40/crpa.in), [81](native/examples/materials/La2CuO4/eps81/crpa.in) |
+
+Copy the selected OpenMX input and one cRPA input (named crpa.in) into a new run directory and provide the matching DFT_DATA19 files. See the [example instructions](native/examples/materials/README.md). For an inexpensive installation check, use the lightweight SrVO3 quick start above.
+
 ## Input and output
 
 Enable CWF and cRPA in the OpenMX input:

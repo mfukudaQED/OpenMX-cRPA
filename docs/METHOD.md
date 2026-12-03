@@ -102,7 +102,7 @@ The choice of guides and energy-window function is part of the physical definiti
 Q=XY^\dagger=A(A^\dagger A)^{-1/2},\qquad Q^\dagger Q=I_{N_w}.
 ```
 
-Indeed, $\|A-Q\|_F^2=\operatorname{tr}(A^\dagger A)+N_w-2\operatorname{Re}\operatorname{tr}(Q^\dagger A)$. For a thin SVD of $A$, the maximum of the last trace is $\sum_a\Sigma_{aa}$, attained by $Q=XY^\dagger$. This establishes the polar factor without a spread-minimization iteration.
+Indeed, $\|A-Q\|_F^2=\mathrm{tr}(A^\dagger A)+N_w-2\mathrm{Re}\mathrm{tr}(Q^\dagger A)$. For a thin SVD of $A$, the maximum of the last trace is $\sum_a\Sigma_{aa}$, attained by $Q=XY^\dagger$. This establishes the polar factor without a spread-minimization iteration.
 
 A rank-deficient guide overlap does not uniquely determine this frame. The Bloch CWFs and their PAO coefficients are
 
@@ -234,7 +234,7 @@ This directly removes all target-to-target transitions in the isolated-band limi
 For $z=0$ the quotient $\Delta f/\Delta E$ is nonpositive. At coincident energies it is defined by the continuous limit $f'(E)$, not by discarding the transition. For nearby energies the exact identity
 
 ```math
-\frac{f(E_1)-f(E_2)}{E_1-E_2}=-\sqrt{[-f'(E_1)][-f'(E_2)]}\,\operatorname{sinhc}\!\left(\frac{E_1-E_2}{2k_BT}\right),\qquad \operatorname{sinhc}(x)=\frac{\sinh x}{x},\quad \operatorname{sinhc}(0)=1
+\frac{f(E_1)-f(E_2)}{E_1-E_2}=-\sqrt{[-f'(E_1)][-f'(E_2)]}\,\mathrm{sinhc}\!\left(\frac{E_1-E_2}{2k_BT}\right),\qquad \mathrm{sinhc}(x)=\frac{\sinh x}{x},\quad \mathrm{sinhc}(0)=1
 ```
 
 avoids subtracting nearly equal occupations. This follows by writing $f(E)=\tfrac12[1-\tanh((E-\mu_{\rm chem})/(2k_BT))]$ and using the difference identity for hyperbolic tangents. The production weight routine also uses hole occupations to avoid loss of precision near full occupation. For $z\ne0$, an exactly degenerate transition with equal occupations has zero numerator, unlike its strict static limit. The zero-temperature, zero-frequency and zero-transfer limits need not commute. Static $z=0$ must not be confused with a finite real-axis broadening at nominal zero frequency. See [`CRPA_TransitionWeight`](../native/src/CRPA_Polarization.c).
@@ -295,7 +295,7 @@ The real-harmonic convention in the reciprocal evaluator uses normalized associa
 The Ewald separation uses a positive inverse-length parameter $\eta_E$ distinct from the frequency broadening:
 
 ```math
-\frac1r=\frac{\operatorname{erfc}(\eta_E r)}r+\frac{\operatorname{erf}(\eta_E r)}r.
+\frac1r=\frac{\mathrm{erfc}(\eta_E r)}r+\frac{\mathrm{erf}(\eta_E r)}r.
 ```
 
 The short-range term is evaluated using localized integrals and a real-space lattice sum. The smooth term has the reciprocal representation
@@ -308,7 +308,7 @@ The separation is exact in the infinite-cutoff limit when both pieces are evalua
 
 ### 6.3 Relation to a plane-wave response representation
 
-This is an algebraic comparison, not an additional plane-wave calculation required by the program. For a common reciprocal set define $Z_{GI}=F_I^{\rm AO}(\mathbf q+\mathbf G)/\sqrt\Omega$ and $v_G=\operatorname{diag}(4\pi/|\mathbf q+\mathbf G|^2)$. Then $v=Z^\dagger v_G Z$. A plane-wave coefficient representation of the same response would have $P_G^r=ZP_b^rZ^\dagger$. Multiplying its Dyson equation $W_G^r=v_G+v_G P_G^rW_G^r$ on the left by $Z^\dagger$ and on the right by $Z$ gives
+This is an algebraic comparison, not an additional plane-wave calculation required by the program. For a common reciprocal set define $Z_{GI}=F_I^{\rm AO}(\mathbf q+\mathbf G)/\sqrt\Omega$ and $v_G=\mathrm{diag}(4\pi/|\mathbf q+\mathbf G|^2)$. Then $v=Z^\dagger v_G Z$. A plane-wave coefficient representation of the same response would have $P_G^r=ZP_b^rZ^\dagger$. Multiplying its Dyson equation $W_G^r=v_G+v_G P_G^rW_G^r$ on the left by $Z^\dagger$ and on the right by $Z$ gives
 
 ```math
 Z^\dagger W_G^r Z=v+vP_b^r(Z^\dagger W_G^r Z).
@@ -358,7 +358,7 @@ A pivoted Cholesky approximation replaces $v$ by $LL^\dagger$. Starting from res
 \ell=R^{(j)}_{:p}/\sqrt{R^{(j)}_{pp}},\qquad R^{(j+1)}=R^{(j)}-\ell\ell^\dagger.
 ```
 
-Only the diagonal and selected Coulomb columns need be evaluated. A positive semidefinite residual obeys $\|R\|_2\le\operatorname{tr}R$; a trace tolerance controls the omitted metric, but does not by itself guarantee convergence of every screened tensor entry. Using $B=L$ in the equations above gives the compressed interaction. This is distinct from the direct reciprocal factor and from a reduction of the dielectric energy cutoff. Consult [Usage](USAGE.md) for the supported combinations of `CRPA.Coulomb.Factor` and cutoff controls.
+Only the diagonal and selected Coulomb columns need be evaluated. A positive semidefinite residual obeys $\|R\|_2\le\mathrm{tr}R$; a trace tolerance controls the omitted metric, but does not by itself guarantee convergence of every screened tensor entry. Using $B=L$ in the equations above gives the compressed interaction. This is distinct from the direct reciprocal factor and from a reduction of the dielectric energy cutoff. Consult [Usage](USAGE.md) for the supported combinations of `CRPA.Coulomb.Factor` and cutoff controls.
 
 ## 8. CWF density products and the output tensor
 
@@ -483,7 +483,7 @@ The Gamma-cell midpoint scheme divides the main central reciprocal cell along ax
 q_i^{(j_i)}=\frac{2j_i+1-s_i}{2N_i s_i},\qquad j_i=0,\ldots,s_i-1.
 ```
 
-These nodes avoid the origin. For a main electronic grid $K_i$ the auxiliary electronic size is $K_i^{\rm aux}=\operatorname{lcm}(K_i,2N_i s_i)$, ensuring that every midpoint shift is an integer number of auxiliary mesh steps. Each noncentral main q point has weight $1/N_q$; each central-cell midpoint has weight $1/(N_qs_1s_2s_3)$. The total weight remains one. The main and auxiliary KS and CWF states use consistent converged electronic structure, chemical potential, temperature, guiding orbitals and gauge conventions (or the same explicitly covariant construction). The auxiliary mesh includes the main mesh; its points are generated rather than interpolated from the main eigenstates. The polarization, Coulomb factors, dielectric solve and CWF contractions are evaluated at the midpoint transfers before their contribution to the real-space tensor is averaged. This is not a replacement of $v(0)$ by an averaged bare value followed by a single screening solve. For a 13-cubed main mesh and subdivision $2,2,2$ the auxiliary mesh is 52-cubed. Converge the main mesh and central-cell subdivision independently. See [`CRPA_Gamma.c`](../native/src/CRPA_Gamma.c).
+These nodes avoid the origin. For a main electronic grid $K_i$ the auxiliary electronic size is $K_i^{\rm aux}=\mathrm{lcm}(K_i,2N_i s_i)$, ensuring that every midpoint shift is an integer number of auxiliary mesh steps. Each noncentral main q point has weight $1/N_q$; each central-cell midpoint has weight $1/(N_qs_1s_2s_3)$. The total weight remains one. The main and auxiliary KS and CWF states use consistent converged electronic structure, chemical potential, temperature, guiding orbitals and gauge conventions (or the same explicitly covariant construction). The auxiliary mesh includes the main mesh; its points are generated rather than interpolated from the main eigenstates. The polarization, Coulomb factors, dielectric solve and CWF contractions are evaluated at the midpoint transfers before their contribution to the real-space tensor is averaged. This is not a replacement of $v(0)$ by an averaged bare value followed by a single screening solve. For a 13-cubed main mesh and subdivision $2,2,2$ the auxiliary mesh is 52-cubed. Converge the main mesh and central-cell subdivision independently. See [`CRPA_Gamma.c`](../native/src/CRPA_Gamma.c).
 
 ## 11. Crystal symmetry and computational reductions
 
@@ -522,7 +522,7 @@ These relations are essential because the weights must refer to the same target 
 Inside an exactly degenerate energy block $A$, an arbitrary rotation of KS eigenvectors changes the diagonal entries of $\Pi_d$ in general. The covariant implementation instead diagonalizes the restriction $P_A=\Pi_A\Pi_d\Pi_A$ on that block. Let $U_A$ be the unitary eigenvector matrix of the restricted projector. Transform the KS columns and the CWF transformation together,
 
 ```math
-C_A\longmapsto C_A U_A,\qquad Q_A\longmapsto U_A^\dagger Q_A,\qquad U_A^\dagger P_A U_A=\operatorname{diag}(p_A).
+C_A\longmapsto C_A U_A,\qquad Q_A\longmapsto U_A^\dagger Q_A,\qquad U_A^\dagger P_A U_A=\mathrm{diag}(p_A).
 ```
 
 This leaves $T=CQ$ unchanged while choosing a definite set of target weights within the degenerate energy group. Residual rotations within equal-weight eigenspaces leave the weighted transition contraction unchanged. For a group with common energies and occupations at each endpoint, the coherent block contraction of the restricted projectors may be written $a_{AB}M_{AB}(P_A^*\otimes P_B)M_{AB}^\dagger$, using columns indexed by the two bands. In the projector-diagonal bases it reduces to the scalar product of the corresponding weights. This is not a claim of coherent projection across distinct-energy bands, nor is it equivalent to replacing the weights by their block average.
