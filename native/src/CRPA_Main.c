@@ -90,7 +90,7 @@ static int run_prepared_q(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state
               dcomplex *bare,dcomplex *screened,int np,const CRPA_Pair *pair,
               CRPA_CoulombCache *cache,const CRPA_AOPrepared *prep)
 {
-  int rank,nr,bad=0,nf;
+  int rank,nr,bad=0;
   size_t nout;
   dcomplex *v=NULL,*L=NULL;
   MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&nr);
@@ -102,9 +102,10 @@ static int run_prepared_q(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state
       sizeof(dcomplex)!=2*sizeof(double);
   if(rank==opt.root&&(!bare||!screened))bad=1;
   if(agreed(comm,bad))return 1;
-  nf=opt.nw*opt.nw;
-  if((size_t)nf>SIZE_MAX/(size_t)nf/(size_t)nfreq/sizeof(dcomplex))return 1;
-  nout=(size_t)nf*nf;
+  nout=CRPA_OutputCount(&opt);
+  if(!nout||nout>SIZE_MAX/(size_t)nfreq/sizeof(dcomplex))return 1;
+  if(opt.output&&((!state[0].nspinor&&opt.symmetry!=CRPA_SYMMETRY_NONE&&opt.symmetry!=CRPA_SYMMETRY_COVARIANT)||!ewald->reciprocal||
+                  ewald->reciprocal_cholesky||opt.solver_block<=0))return 1;
   for(int l=0;l<3;l++)if(!isfinite(q[l]))bad=1;
   if(!bad&&remainder(q[0],1.0)==0&&remainder(q[1],1.0)==0&&remainder(q[2],1.0)==0)bad=1;
   for(int k=0;k<opt.nk;k++){
@@ -150,26 +151,43 @@ done:
   free(L);free(v);return bad;
 }
 
-int CRPA_AccumulateR(int nw,double qweight,const double q[3],
-                     const int R[3],const dcomplex *qmatrix,dcomplex *result)
+size_t CRPA_OutputCount(const CRPA_Options *opt)
 {
-  int n;
+  if(!opt||opt->nw<=0||opt->nw>46340)return 0;
+  if(opt->output)return opt->output->count>0?(size_t)opt->output->count:0;
+  size_t n=(size_t)opt->nw*opt->nw;
+  return n>SIZE_MAX/n/sizeof(dcomplex)?0:n*n;
+}
+
+static int accumulate_r(size_t n,double qweight,const double q[3],
+                      const int R[3],const dcomplex *qmatrix,dcomplex *result)
+{
   double phase,c,s;
-  if(nw<=0||nw>46340||!q||!R||!qmatrix||!result||
-     !isfinite(qweight)||qweight<0)return 1;
-  n=nw*nw;
-  if((size_t)n>SIZE_MAX/(size_t)n/sizeof(*result))return 1;
+  if(!n||!q||!R||!qmatrix||!result||!isfinite(qweight)||qweight<0)return 1;
   phase=-2*acos(-1.0)*remainder(q[0]*R[0]+q[1]*R[1]+q[2]*R[2],1.0);
   if(!isfinite(phase))return 1;
   c=qweight*cos(phase);s=qweight*sin(phase);
   #pragma omp parallel for schedule(static)
-  for(size_t i=0;i<(size_t)n*n;i++){
+  for(size_t i=0;i<n;i++){
     dcomplex z=qmatrix[i];
     result[i].r+=c*z.r-s*z.i;result[i].i+=c*z.i+s*z.r;
   }
   return 0;
 }
 
+
+int CRPA_AccumulateOutputR(const CRPA_Options *opt,double qweight,const double q[3],
+                      const int R[3],const dcomplex *qmatrix,dcomplex *result)
+{
+  return accumulate_r(CRPA_OutputCount(opt),qweight,q,R,qmatrix,result);
+}
+
+int CRPA_AccumulateR(int nw,double qweight,const double q[3],
+                     const int R[3],const dcomplex *qmatrix,dcomplex *result)
+{
+  CRPA_Options opt={0};opt.nw=nw;
+  return CRPA_AccumulateOutputR(&opt,qweight,q,R,qmatrix,result);
+}
 
 int CRPA_Main(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
               const int *kq,const CRPA_AO *ao,int nao,
@@ -430,7 +448,7 @@ static int spatial_paircmp(const void *a,const void *b)
 }
 static int spatial_geometry(const CRPA_AO *ao,int nao,const double a[3][3],
     const double b[3][3],CRPA_SpatialOp *op,const double H[4][7][7],
-    int target,CRPA_AORotation *rot,int shift[3],int D[3][3])
+    int target,CRPA_AORotation *rot,int shift[3],int D[3][3],int allow_unmarked)
 {
   double pi2=2*acos(-1.0),x[3];
   for(int j=0;j<3;j++){
@@ -480,7 +498,7 @@ static int spatial_geometry(const CRPA_AO *ao,int nao,const double a[3][3],
       if(rot[mu].dst[h]<0)return 1;
     }
   }
-  return !have_shift;
+  return !have_shift&&!allow_unmarked;
 }
 /* Require the actual product expansion centers and all transformed pairs. */
 static int spatial_pairs(MPI_Comm comm,const CRPA_SpatialOp *op,
@@ -877,7 +895,7 @@ static int cov_projector(int n,int nw,const double *E,dcomplex *C,dcomplex *U,
 int CRPA_CovariantMesh(MPI_Comm comm,int root,int nao,int nw,const int dims[3],
     const double origin[3],const CRPA_AO *ao,const double a[3][3],const double b[3][3],
     int n,const CRPA_HSElement *input,const dcomplex *guide,int nphi,
-    double mu,double beta,double (*weight)(void *,int,double),void *ctx,CRPA_Capture *cap)
+    double mu,double beta,double (*weight)(void *,int,double),void *ctx,int distribute_c,CRPA_Capture *cap)
 {
   int rank,nr,nk=1,bad=0,nlat=0,nrep=0,allocated=0;
   CRPA_Spatial *sp=calloc(1,sizeof(*sp));CRPA_CovariantOp op[48]={{0}};
@@ -920,7 +938,7 @@ int CRPA_CovariantMesh(MPI_Comm comm,int root,int nao,int nw,const int dims[3],
     co->rot=malloc((size_t)nao*sizeof(*co->rot));
     if(agreed(comm,!co->rot)){bad=1;goto done;}
     int fail=spatial_harmonics(&cand,nphi,harm)||
-       spatial_geometry(ao,nao,a,b,&cand,harm,0,co->rot,co->shift,co->D);
+       spatial_geometry(ao,nao,a,b,&cand,harm,0,co->rot,co->shift,co->D,0);
     if(!fail){
       cand.U=malloc(ww*sizeof(*cand.U));cand.kmap=malloc((size_t)nk*sizeof(*cand.kmap));
       if(!cand.U||!cand.kmap)fail=1;
@@ -957,7 +975,11 @@ int CRPA_CovariantMesh(MPI_Comm comm,int root,int nao,int nw,const int dims[3],
   if(agreed(comm,bad)){bad=1;goto done;}
   if(rank==root){printf("[cRPA] Covariant capture: %d operations, %d/%d k representatives, max |dH| %.6g Ha |dS| %.6g\n",
       sp->n+1,nrep,nk,dh,ds);fflush(stdout);}
-  if(CRPA_CaptureAllocShared(comm,nk,nao,nao,nw,cap)){if(rank==root)fprintf(stderr,"[cRPA] Covariant CaptureAllocShared failed nk=%d\n",nk);bad=1;goto done;}
+  if(distribute_c?CRPA_CaptureAllocPanels(comm,nk,nao,nao,nw,cap):
+                  CRPA_CaptureAllocShared(comm,nk,nao,nao,nw,cap)){
+    if(rank==root)fprintf(stderr,"[cRPA] Covariant capture allocation failed nk=%d\n",nk);
+    bad=1;goto done;
+  }
   allocated=1;
   int job=0;
   for(int k=0;k<nk&&!bad;k++)if(owner[k]==k){
@@ -1050,7 +1072,7 @@ static int spatial_create(MPI_Comm comm,const CRPA_Options *opt,
     angular++;
     for(int target=0;target<nao;target++)if(ao[target].orb==0&&ao[target].species==ao[0].species){
       CRPA_SpatialOp op=candidate;int shift[3]={0},D[3][3];
-      invalid=spatial_geometry(ao,nao,a,b,&op,H,target,rot,shift,D);
+      invalid=spatial_geometry(ao,nao,a,b,&op,H,target,rot,shift,D,0);
       if(agreed(comm,invalid))continue;
       geometry++;
       if(gen){
@@ -1077,9 +1099,14 @@ static int spatial_create(MPI_Comm comm,const CRPA_Options *opt,
 done:
   free(pair);free(rot);if(bad)spatial_free(out);return bad;
 }
+#include "CRPA_SpinorSymmetry_impl.h"
+#ifdef CRPA_OPENMX
+#include "CRPA_TRProjection_impl.h"
+#endif
+
 /* W(gq)=D W(q) D^H with D_(a,b),(c,d)=conj(U_ac) U_bd.
    A common CWF lattice shift contributes only a cancelling scalar phase. */
-static void spatial_tensor(int nw,const dcomplex *U,const dcomplex *src,dcomplex *dst,dcomplex *tmp,dcomplex *D)
+void CRPA_SpatialTensor(int nw,const dcomplex *U,const dcomplex *src,dcomplex *dst,dcomplex *tmp,dcomplex *D,int transpose)
 {
   int nf=nw*nw;
   for(int d=0;d<nw;d++)for(int c=0;c<nw;c++)
@@ -1087,7 +1114,7 @@ static void spatial_tensor(int nw,const dcomplex *U,const dcomplex *src,dcomplex
       D[a+b*nw+(size_t)(c+d*nw)*nf]=smul(sconj(U[a+(size_t)c*nw]),U[b+(size_t)d*nw]);
   for(int j=0;j<nf;j++)for(int i=0;i<nf;i++){
     dcomplex z={0};
-    for(int k=0;k<nf;k++)sadd(&z,smul(D[i+(size_t)k*nf],src[k+(size_t)j*nf]));
+    for(int k=0;k<nf;k++)sadd(&z,smul(D[i+(size_t)k*nf],src[transpose?j+(size_t)k*nf:k+(size_t)j*nf]));
     tmp[i+(size_t)j*nf]=z;
   }
   for(int j=0;j<nf;j++)for(int i=0;i<nf;i++){
@@ -1235,7 +1262,7 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
               double cutoff,int nfreq,const dcomplex *frequency,
               dcomplex *bare,dcomplex *screened,const int dims[3],const int (*steps)[3])
 {
-  int rank,nr,rr,color,gr,gn,root=opt.root,bad=0,np=0,nf;
+  int rank,nr,rr,color,gr,gn,root=opt.root,bad=0,np=0;
   size_t n4,nqout,nout;
   int *localmap=NULL,*tr=NULL,*reps=NULL,*mates=NULL,*keys=NULL,nrep=nq;
   int *sreps=NULL,*owner=NULL,*operation=NULL,*assignment=NULL,use_spatial=0;
@@ -1253,11 +1280,15 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
       !orbital||!ewald||!frequency||!isfinite(cutoff)||cutoff<0||
       sizeof(dcomplex)!=2*sizeof(double)||(rank==root&&(!bare||!screened));
   if(agreed(comm,bad))return 1;
-  nf=opt.nw*opt.nw;
-  if((size_t)nf>SIZE_MAX/(size_t)nf/(size_t)nfreq/(size_t)nR/sizeof(dcomplex)||
+  n4=CRPA_OutputCount(&opt);
+  if(!n4||n4>SIZE_MAX/(size_t)nfreq/(size_t)nR/sizeof(dcomplex)||
+     (opt.output&&!state[0].nspinor&&opt.symmetry!=CRPA_SYMMETRY_NONE&&opt.symmetry!=CRPA_SYMMETRY_COVARIANT)||
      (map&&(size_t)nq>SIZE_MAX/(size_t)opt.nk/sizeof(*map))||
      (!map&&(size_t)opt.nk>SIZE_MAX/sizeof(*localmap)))return 1;
-  n4=(size_t)nf*nf;nqout=n4*nfreq;nout=nqout*nR;
+  nqout=n4*nfreq;nout=nqout*nR;
+  int dynamic_selected=0;
+  if(opt.output)for(int iw=0;iw<nfreq;iw++)
+    if(frequency[iw].r!=0||frequency[iw].i!=0)dynamic_selected=1;
   for(int iq=0;iq<nq;iq++){
     if(!isfinite(qweight[iq])||qweight[iq]<0)bad=1;
     for(int l=0;l<3;l++)if(!isfinite(q[iq][l]))bad=1;
@@ -1267,7 +1298,10 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
   if(agreed(comm,bad))return 1;
   /* Static reciprocal-direct scalar response only. The complete original
      mesh is retained on any unsupported input or gauge. */
-  int use_tr=opt.symmetry!=CRPA_SYMMETRY_NONE&&dims&&steps&&!map&&
+  int spinor=state[0].nspinor==2;
+  if(spinor&&opt.coeff_panels)return 1;
+  int spin_requested=spinor&&opt.symmetry!=CRPA_SYMMETRY_NONE;
+  int use_tr=!spinor&&opt.symmetry!=CRPA_SYMMETRY_NONE&&dims&&steps&&!map&&
       opt.solver_block>0&&ewald->reciprocal&&!ewald->reciprocal_cholesky;
   for(int iw=0;iw<nfreq;iw++)if(frequency[iw].r!=0||frequency[iw].i!=0)use_tr=0;
   int spatial_requested=use_tr&&(opt.symmetry==CRPA_SYMMETRY_AUTO||
@@ -1314,7 +1348,20 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
   free(keys);keys=NULL;
   if(!use_tr){free(reps);free(mates);reps=mates=NULL;nrep=nq;}
   if(!use_exchange){free(tr);tr=NULL;}
-  if(spatial_requested&&!spatial_create(comm,&opt,state,dims,ao,nao,a,b,ewald,&spatial)&&spatial.n){
+  int spin_supported=spin_requested&&dims&&steps&&!map&&opt.solver_block>0&&
+      ewald->reciprocal&&!ewald->reciprocal_cholesky;
+  if(spin_supported){
+    double escale=1;
+    for(int k=0;k<opt.nk;k++)for(int n=0;n<state[k].nb;n++)escale=fmax(escale,fabs(state[k].E[n]));
+    for(int iw=0;iw<nfreq;iw++)if(frequency[iw].r!=0||frequency[iw].i!=0){
+      /* Near real-axis poles, spectral roundoff may be amplified. */
+      if(!(frequency[iw].i>0)||128*DBL_EPSILON*escale>1e-8*frequency[iw].i)spin_supported=0;
+    }
+  }
+  if(spin_supported&&spinor_spatial_create(comm,&opt,state,dims,ao,nao,a,b,ewald,&spatial))
+    spin_supported=0;
+  if((spin_supported&&spatial.n)||
+     (spatial_requested&&!spatial_create(comm,&opt,state,dims,ao,nao,a,b,ewald,&spatial)&&spatial.n)){
     sreps=malloc((size_t)nq*sizeof(*sreps));
     owner=malloc((size_t)nq*sizeof(*owner));operation=malloc((size_t)nq*sizeof(*operation));
     int sn=0;
@@ -1326,6 +1373,14 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
     }
   }
   if(!use_spatial){free(sreps);free(owner);free(operation);sreps=owner=operation=NULL;}
+  if(spin_requested&&!use_spatial&&opt.symmetry!=CRPA_SYMMETRY_AUTO){
+    if(rank==root)fprintf(stderr,"CRPA: requested spinor symmetry has no supported closed electronic/CWF subgroup\n");
+    free(tr);free(reps);free(mates);spatial_free(&spatial);return 1;
+  }
+  if(spin_requested&&rank==root){
+    printf("[cRPA] Spinor symmetry: %s; accepted nonidentity operations %d\n",use_spatial?"q-star":"auto fallback to full q",use_spatial?spatial.n:0);
+    if(!spin_supported)printf("[cRPA] Spinor symmetry fallback: unsupported mesh/kernel/frequency or incomplete electronic closure\n");
+  }
   if(ngroups>nrep)ngroups=nrep;
   if(rank==root){
     printf("[cRPA] Response symmetry: %s; q representatives %d/%d, exchange k folding %s\n",
@@ -1372,16 +1427,17 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
   if(!bad&&opt.solver_block>0)bad=prepare_ao(np,nao,opt.nk,pair,state,nlocal>1,&prep);
   if(dims&&!map)memcpy(prep.dims,dims,sizeof(prep.dims));
   if(use_exchange)prep.tr_k=tr;
-  if(spatial.n)prep.spatial=&spatial;
+  if(spatial.n&&!spinor)prep.spatial=&spatial; /* S1c little groups deferred. */
   if(!map){localmap=malloc((size_t)opt.nk*sizeof(*localmap));if(!localmap)bad=1;}
   if(gr==0){
     qb=malloc(nqout*sizeof(*qb));qs=malloc(nqout*sizeof(*qs));
     if(rank==root){ab=bare;as=screened;}
     else {ab=malloc(nout*sizeof(*ab));as=malloc(nout*sizeof(*as));}
     if(use_spatial){
-      star=malloc(n4*sizeof(*star));stmp=malloc(n4*sizeof(*stmp));sD=malloc(n4*sizeof(*sD));
+      star=malloc(n4*sizeof(*star));
+      if(!opt.output){stmp=malloc(n4*sizeof(*stmp));sD=malloc(n4*sizeof(*sD));}
     }
-    if(!qb||!qs||!ab||!as||(use_spatial&&(!star||!stmp||!sD)))bad=1;
+    if(!qb||!qs||!ab||!as||(use_spatial&&(!star||(!opt.output&&(!stmp||!sD)))))bad=1;
     else {memset(ab,0,nout*sizeof(*ab));memset(as,0,nout*sizeof(*as));}
   }
   if(agreed(comm,bad)){bad=1;goto done;}
@@ -1403,24 +1459,88 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
     }
     double qstart=MPI_Wtime();
     if(gr==0){printf("[cRPA] group %d q %lld/%d started (%.8g %.8g %.8g)\n",color,job+1,nrep,q[iq][0],q[iq][1],q[iq][2]);fflush(stdout);}
-    bad=run_prepared_q(group,opt,state,current,ao,nao,a,b,
-                  q[iq],orbital,ctx,ewald,cutoff,nfreq,frequency,qb,qs,np,pair,cache,&prep);
+    /* Contract each distinct star arm in the pair projection itself.
+       For antiunitary arms use (D* W D^T)^T = D W^T D^H at the same z:
+       conjugate the sewing, then swap pair indices, never conjugate W(z)
+       on a dynamic frequency list. Retain the static-only path. */
+    CRPA_Options qopt=opt;
+    if(spinor)qopt.symmetry=CRPA_SYMMETRY_NONE; /* Full-k response at each representative. */
+    CRPA_OutputSelection arms={0};
+    int slot[97],narm=1,*arm_pairs=NULL,(*arm_entry)[2]=NULL;
+    const dcomplex *rot[97]={NULL};dcomplex *anti_rot[97]={NULL};
+    int anti_arm[97]={0};
+    dcomplex *arm_bare=qb,*arm_screened=qs;
+    size_t qcount=n4;
+    for(int h=0;h<97;h++)slot[h]=-1;
+    slot[0]=0;
+    if(use_spatial&&opt.output){
+      const CRPA_OutputSelection *base=opt.output;
+      for(int j=0;j<nq;j++)if(owner[j]==job){
+        int h=operation[j]<0?-operation[j]-1:operation[j];
+        if(h<0||h>spatial.n||h>=97){bad=1;break;}
+        if(slot[h]<0){
+          const CRPA_SpatialOp *op=spatial.op+h-1;
+          rot[narm]=op->U;
+          if(op->antiunitary){
+            size_t ww=(size_t)opt.nw*opt.nw;
+            anti_rot[narm]=malloc(ww*sizeof(dcomplex));
+            if(!anti_rot[narm]){bad=1;break;}
+            for(size_t t=0;t<ww;t++)anti_rot[narm][t]=sconj(op->U[t]);
+            rot[narm]=anti_rot[narm];anti_arm[narm]=dynamic_selected;
+          }
+          slot[h]=narm++;
+        }
+      }
+      if(!bad&&narm>1){
+        bad=base->ncol<=0||base->ncol>INT_MAX/narm||base->count>INT_MAX/2/narm||
+            n4>SIZE_MAX/(size_t)narm/(size_t)nfreq/sizeof(dcomplex);
+        if(!bad){
+          arms.count=base->count*narm;arms.ncol=base->ncol*narm;
+          arms.rotation_stride=base->ncol;arms.rotations=rot;qcount=(size_t)arms.count;
+          if((size_t)arms.ncol>SIZE_MAX/sizeof(*arm_pairs)||
+             (size_t)arms.count>SIZE_MAX/sizeof(*arm_entry))bad=1;
+        }
+        if(!bad){
+          arm_pairs=malloc((size_t)arms.ncol*sizeof(*arm_pairs));
+          arm_entry=malloc((size_t)arms.count*sizeof(*arm_entry));
+          if(gr==0){
+            arm_bare=malloc(qcount*nfreq*sizeof(*arm_bare));
+            arm_screened=malloc(qcount*nfreq*sizeof(*arm_screened));
+          }
+          bad=!arm_pairs||!arm_entry||(gr==0&&(!arm_bare||!arm_screened));
+        }
+        if(!bad){
+          for(int h=0;h<narm;h++){
+            int shift=h*base->ncol;
+            memcpy(arm_pairs+shift,base->pairs,(size_t)base->ncol*sizeof(*arm_pairs));
+            for(int j=0;j<base->count;j++)for(int k=0;k<2;k++)
+              arm_entry[h*base->count+j][k]=shift+base->entry[j][anti_arm[h]?1-k:k];
+          }
+          arms.pairs=arm_pairs;arms.entry=(const int (*)[2])arm_entry;qopt.output=&arms;
+        }
+      }
+    }
+    bad=agreed(group,bad);
+    if(!bad)bad=run_prepared_q(group,qopt,state,current,ao,nao,a,b,
+                  q[iq],orbital,ctx,ewald,cutoff,nfreq,frequency,arm_bare,arm_screened,np,pair,cache,&prep);
     if(gr==0&&!bad)for(int ir=0;ir<nR;ir++)for(int iw=0;iw<nfreq;iw++){
       size_t off=(size_t)ir*nqout+(size_t)iw*n4;
-      bad|=CRPA_AccumulateR(opt.nw,qweight[iq],q[iq],R[ir],qb+(size_t)iw*n4,ab+off);
-      bad|=CRPA_AccumulateR(opt.nw,qweight[iq],q[iq],R[ir],qs+(size_t)iw*n4,as+off);
+      bad|=CRPA_AccumulateOutputR(&opt,qweight[iq],q[iq],R[ir],arm_bare+(size_t)iw*qcount,ab+off);
+      bad|=CRPA_AccumulateOutputR(&opt,qweight[iq],q[iq],R[ir],arm_screened+(size_t)iw*qcount,as+off);
     }
     if(gr==0&&!bad&&use_spatial)for(int j=0;j<nq;j++)if(j!=iq&&owner[j]==job){
       int h=operation[j],conjugate=h<0;
       if(conjugate)h=-h-1;
       for(int iw=0;iw<nfreq;iw++)for(int screened_flag=0;screened_flag<2;screened_flag++){
-        const dcomplex *src=(screened_flag?qs:qb)+(size_t)iw*n4;
-        if(h)spatial_tensor(opt.nw,spatial.op[h-1].U,src,star,stmp,sD);
+        const dcomplex *src=(screened_flag?arm_screened:arm_bare)+(size_t)iw*qcount;
+        if(opt.output)memcpy(star,src+(size_t)slot[h]*n4,n4*sizeof(*star));
+        else if(h)CRPA_SpatialTensor(opt.nw,spatial.op[h-1].U,src,star,stmp,sD,spatial.op[h-1].antiunitary);
         else memcpy(star,src,n4*sizeof(*star));
-        if(conjugate)for(size_t t=0;t<n4;t++)star[t].i=-star[t].i;
+        if(conjugate||(!dynamic_selected&&opt.output&&h&&spatial.op[h-1].antiunitary))
+          for(size_t t=0;t<n4;t++)star[t].i=-star[t].i;
         for(int ir=0;ir<nR;ir++){
           size_t off=(size_t)ir*nqout+(size_t)iw*n4;
-          bad|=CRPA_AccumulateR(opt.nw,qweight[j],q[j],R[ir],star,(screened_flag?as:ab)+off);
+          bad|=CRPA_AccumulateOutputR(&opt,qweight[j],q[j],R[ir],star,(screened_flag?as:ab)+off);
         }
       }
     }
@@ -1429,10 +1549,14 @@ static int mesh_finite(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
       for(size_t i=0;i<nqout;i++){qb[i].i=-qb[i].i;qs[i].i=-qs[i].i;}
       for(int ir=0;ir<nR;ir++)for(int iw=0;iw<nfreq;iw++){
         size_t off=(size_t)ir*nqout+(size_t)iw*n4;
-        bad|=CRPA_AccumulateR(opt.nw,qweight[jq],q[jq],R[ir],qb+(size_t)iw*n4,ab+off);
-        bad|=CRPA_AccumulateR(opt.nw,qweight[jq],q[jq],R[ir],qs+(size_t)iw*n4,as+off);
+        bad|=CRPA_AccumulateOutputR(&opt,qweight[jq],q[jq],R[ir],qb+(size_t)iw*n4,ab+off);
+        bad|=CRPA_AccumulateOutputR(&opt,qweight[jq],q[jq],R[ir],qs+(size_t)iw*n4,as+off);
       }
     }
+    if(arm_bare!=qb)free(arm_bare);
+    if(arm_screened!=qs)free(arm_screened);
+    for(int h=0;h<97;h++)free(anti_rot[h]);
+    free(arm_pairs);free(arm_entry);
     if(agreed(group,bad)){bad=1;break;}
     if(gr==0){printf("[cRPA] group %d q %lld/%d completed %.3f s\n",color,job+1,nrep,MPI_Wtime()-qstart);fflush(stdout);}
   }

@@ -2,9 +2,9 @@
 
 [日本語版 (Japanese)](QUICKSTART.ja.md)
 
-OpenMX-cRPA integrates the constrained random-phase approximation into the CPU version of OpenMX. Static calculations have completed for SrVO3, GaAs and La2CuO4. No external plane-wave wavefunction conversion, RESPACK or Wannier90 execution is required. A clean build from official OpenMX 4.0 with patch 4.0.1 and the supplied lightweight SrVO3 calculation have been demonstrated.
+OpenMX-cRPA integrates the constrained random-phase approximation into the CPU version of OpenMX. Static calculations have completed for SrVO3, GaAs and La2CuO4. No external plane-wave wavefunction conversion, RESPACK or Wannier90 execution is required. The previous public revision demonstrated a clean build from official OpenMX 4.0 with patch 4.0.1 and the lightweight SrVO3 calculation. The current source has successful incremental build and La2CuO4 F2 benchmark evidence; a fresh clean build of the publication package has not been performed.
 
-The demonstrated scope is periodic nonmagnetic scalar band calculations, SOC off, uncontracted PAOs, Gamma-centered meshes, real AO/Poly guides and static reciprocal direct screening. Original author-owned contributions are licensed under GPL-3.0-or-later; see [third-party notices](../THIRD_PARTY_NOTICES.md).
+The SrVO3 example is periodic nonmagnetic scalar with SOC off, uncontracted PAOs, a Gamma-centered mesh and static reciprocal direct screening. Version 0.2.0 adds tested functionality examples for periodic magnetic/SOC, isolated and dynamic response, selected output and target subspaces. See [Usage](USAGE.md) and [extended examples](../native/examples/README.md). Original author-owned contributions are licensed under GPL-3.0-or-later; see [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## 1. Build on Linux
 
@@ -33,7 +33,8 @@ export RUN_DIR="$HOME/calculations/srvo3-crpa-01"
 mkdir -p "$(dirname "$RUN_DIR")"
 bash "$CRPA_ROOT/scripts/prepare_srvo3.sh" "$DFT_DATA" "$RUN_DIR" light
 cd "$RUN_DIR"
-export OMP_NUM_THREADS=4 MKL_NUM_THREADS=1
+export OMP_NUM_THREADS=4
+unset MKL_NUM_THREADS
 export OMP_DYNAMIC=FALSE OMP_MAX_ACTIVE_LEVELS=1
 export OMP_PLACES=cores OMP_PROC_BIND=close OMP_STACKSIZE=256M
 export TMPDIR="$RUN_DIR/tmp" TMP="$RUN_DIR/tmp" TEMP="$RUN_DIR/tmp"
@@ -58,4 +59,4 @@ Match the main k mesh to CRPA.Qgrid and use positive even values for CRPA.Qzero.
 
 Use CRPA.Dielectric.Cutoff.Ry to select the screening basis. Omission retains full-basis screening. A reduced cutoff must be positive, no greater than the Coulomb cutoff, and is supported only for static reciprocal direct calculations. Converge the relevant complex interaction tensor for each material. Preserving the bare tensor does not guarantee screening accuracy. See [Method and limitations](METHOD.md).
 
-The light example is an inexpensive introduction to the workflow, not a converged prediction of material parameters. Dynamic input is available, but the demonstrated calculations are static. Establish numerical accuracy independently for dynamic response and converge the numerical parameters for the target material.
+The light example is an inexpensive introduction to the workflow, not a converged prediction of material parameters. Dynamic response has lightweight functional examples, distinct from the static SrVO3 demonstration. Establish numerical accuracy independently for dynamic response and converge the numerical parameters for the target material.

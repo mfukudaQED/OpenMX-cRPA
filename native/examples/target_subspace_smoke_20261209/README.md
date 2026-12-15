@@ -1,0 +1,3 @@
+# Independent target-subspace examples
+
+Copy same-stem .dat/.in files as input.dat/crpa.in into a fresh directory with DFT_DATA19. Five lightweight cases were demonstrated: NM periodic all-column identity, CL periodic spin-paired subset, NC periodic subset with an independent energy interval, NM isolated subset, and NC isolated MO subset. The complete construction is retained while the cRPA target is selected. The illustrative energy bounds are not material recommendations. Use full KS states, replicated capture and symmetry none (or supported auto fallback), no numerical TR projection. See [Usage](../../../docs/USAGE.md).

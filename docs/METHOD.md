@@ -683,7 +683,7 @@ For a tensor $`U`$ and a reference $`U_{\rm ref}`$ evaluated in the same target 
 
 ## 13. Demonstrated scope and limitations
 
-Static calculations have completed for cubic SrVO3 (three t2g CWFs), GaAs (eight s/p guides), and La2CuO4 (five Cu d guides). The demonstrated scope is nonmagnetic scalar periodic calculations with SOC off, uncontracted PAOs, Gamma-centered meshes and real AO/Poly guides. Input support does not establish the numerical accuracy of other calculation modes. In particular, the static benchmark does not establish the accuracy of native dynamic, magnetic or SOC response. The reduced dielectric cutoff is not a universal material-independent accuracy setting.
+Static calculations have completed for cubic SrVO3 (three t2g CWFs), GaAs (eight s/p guides), and La2CuO4 (five Cu d guides). Version 0.2.0 extends the demonstrated functional scope with periodic magnetic and SOC calculations, isolated closed/open-shell calculations, complex frequencies, selected output and independent target selection. The earlier static benchmarks remain scalar-specific. See Section 15 for supported combinations, numerical evidence and limitations. A reduced dielectric cutoff is not a universal material-independent accuracy setting.
 
 The supplied SrVO3 light example ran successfully with an executable built from official OpenMX 4.0.1, using a 7-cubed main mesh, 28-cubed auxiliary mesh, 70 KS bands, three t2g CWFs, 5 Ry full-basis screening and four lattice translations. SCF converged, all 20 representative q points completed, and all 324 complex entries were finite. This example verifies ordinary operation, not convergence of physical interaction parameters. Reduced-cutoff screening has been exercised in the static material calculations; the light example uses full screening.
 
@@ -706,3 +706,77 @@ The supplied SrVO3 light example ran successfully with an executable built from 
 | [CRPA_DistributedQ.c](../native/src/CRPA_DistributedQ.c) | Distributed q-point contractions and reciprocal cutoff separation |
 | [CRPA_Main.c](../native/src/CRPA_Main.c) | Covariant electronic-state construction, star restoration and real-space Fourier accumulation |
 | [CRPA_Production.c](../native/src/CRPA_Production.c) | Production calculation and four-index output |
+
+## 15. Extended modes in v0.2.0
+
+### Electronic states and target subspace
+
+In the nonorthogonal PAO basis with overlap S, use C^H S C = I and A = C Q for the localized CWF coefficients. The target weight is d_n = (Q Q^H)_nn, with the existing target-projector rotation in numerically degenerate blocks. Standard OpenMX AO, HO and MO guides and the existing explicit NC complex linear-combination guides are unchanged. Do not interpret a guide reference center as a computed Wannier charge centroid.
+
+The charge vertex sums spin amplitudes coherently before forming the transition outer product. Nonmagnetic scalar states carry degeneracy 2; CL and NC spinor states carry degeneracy 1. CL spin-forbidden transitions are excluded. Kramers partners are not counted twice.
+
+```math
+P^r_{IJ}(\mathbf q,z)=g_s\sum_{\mathbf k,n,m}w_\mathbf k
+\frac{f_{n\mathbf k}-f_{m,\mathbf{k+q}}}{z+\epsilon_{n\mathbf k}-\epsilon_{m,\mathbf{k+q}}}
+(1-d_{n\mathbf k}d_{m,\mathbf{k+q}})M_{I,nm} M_{J,nm}^*
+```
+
+RPA omits the factor 1-d_n d_m. The established finite-temperature divided difference handles near-degenerate static transitions. The independent target selection described below extends the target definition without changing the occupation rule.
+
+### Coulomb and screening
+
+Periodic reciprocal-direct response uses the existing Gamma-cell quadrature and zero-average periodic kernel. Isolated Cluster uses finite-system overlapping PAO pairs and continuous 1/r Coulomb quadrature, without periodic images, auxiliary k mesh or volume normalization. The isolated thermal static residual response is fixed-N, using the existing residual-first correction; the dynamic response is collisionless. Integer closed shells retain the existing separate branch.
+
+With v = L^H L, K(z) = L P^r(z) L^H, define
+
+```math
+X(z)=[I-K(z)]^{-1} F_H,\quad F_H=L F,\quad
+V=F_H^\dagger F_H,\quad W(z)=F_H^\dagger X(z).
+```
+
+Static screening uses the existing Hermitian Cholesky solve; nonzero complex frequency uses the existing general complex linear solve. Bare interaction is frequency independent. A reduced dielectric cutoff is still restricted to static periodic reciprocal direct.
+
+### Direct selected output
+
+Let S contain the unique CWF pair columns required by requested four-index tuples. For a request (a,b,c,d), the zero-based dense pair indices are (c-1)+N_w(a-1) and (b-1)+N_w(d-1). Compact indices i,j refer to those columns in S. The implementation forms F_S, not the entire F, and solves
+
+```math
+X_S(z)=[I-K(z)]^{-1} L F_S,\qquad
+W_{ij}(z)=(L F_S)_i^\dagger (X_S)_j(z).
+```
+
+The polarization and its fixed-N correction are unchanged by selection. Only the output vertices, right-hand sides and final contractions are reduced. Periodic reciprocal-direct uses the existing distributed selected projection. Isolated supplied-L uses the same spin-summed charge vertex with compact pair columns, and the existing distributed or root-dense solver; selected inner products replace the dense Gram output. Neither path allocates a full four-index tensor for selected output.
+
+Per R and frequency, full output contains N_w^4 complex elements, selected output N_sel. Pair-column workspace scales with N_pair_selected instead of N_w^2; screening matrix dimensions do not shrink solely from output selection. The solve cost savings depend on the number of distinct requested pair columns, not simply the number of output rows. In the I2 SOC same-capture comparison, all 56 selected rows agreed with the corresponding full tensor to 7.772e-16 Ha or better. Independent SCF/CWF runs nevertheless differed by several meV; the guide/subspace origin of this difference remains unconfirmed. Output selection is not a guarantee of independent target-subspace reproducibility.
+
+### Symmetry and complex frequencies
+
+For a unitary CWF sewing U, D_(a,b),(c,d)=conj(U_ac) U_bd, the full-tensor relation is W(gq,z)=D W(q,z) D^H. For an antiunitary operation the full-tensor relation at the same complex z uses W(q,z)^T instead:
+
+```math
+D W(z)^T D^\dagger = [D^* W(z) D^T]^T.
+```
+
+For a mixed/dynamic frequency list the selected path uses the conjugated sewing and swaps the two compact pair indices for antiunitary arms. It does not conjugate a complex-frequency W. The static-only selected reconstruction remains unchanged. Scalar covariant auxiliary generation remains static AO/Poly only. Spinor finite-q symmetry uses existing electronic/target certification, with full Gamma subcell quadrature and existing frequency restrictions. Failed explicit symmetry is an error; auto can fall back to full q where supported. Numerical TR projection remains opt-in and is not a prerequisite for ordinary SOC cRPA. Numerical TR reconstruction is not established for ordinary SOC calculations; use full q and TR projection off.
+
+### Output and guide semantics
+
+The 18-column complex output contract is preserved. R=0 is intracell, or a finite-system sentinel for Cluster. For selected output, an additional CWF_SITE comment gives the site/group ID (0 if undefined for a custom guide). Hubbard selects direct terms and exchange at R=0; onsite selects all four indices belonging to one known site/group at R=0, independent of column order. Distance selects direct terms using the actual reference-center positions and the requested cell displacement. AO/HO use atomic positions, standard MO uses its existing group reference center (arithmetic mean of group atom positions), explicit guides use supplied centers in bohr. Undefined centers/sites are not silently assigned a physical distance or onsite interpretation. These are non-antisymmetrized tensors; a spinor self_direct element is not a physical same-state Hubbard interaction.
+
+### Independent construction and correlated subspaces
+
+The construction polar factor is retained in full: $`Q_W=UV^\dagger`$. A fixed column-selection matrix $`T`$ defines $`Q_D=Q_WT`$ and the external CWF coefficients $`B_D=C_{\mathrm{KS}}Q_D`$. No second SVD is performed. In the orthonormal KS basis the diagonal target weight is $`d_n=\sum_{a\in D}|(Q_D)_{na}|^2`$, with $`\sum_n d_n=N_D`$. For NM the existing spin degeneracy is 2; CL and NC use explicit spin and degeneracy 1.
+
+An optional independent hard energy interval defines $`p_n=\chi(\epsilon_n-\mu)d_n`$ with inclusive endpoints, and $`\chi=1`$ when no interval is specified. The residual transition factor remains $`1-p_np_m`$. This is an optional energy-restricted weighted prescription, not generally an orthogonal projector. Transitions outside or crossing the interval remain in the residual response. The full KS sum, occupations, bare interactions and construction Hamiltonian are not truncated by the interval. The selected external CWF coefficients are independent of the energy mask. RPA allows orbital selection but not an energy mask.
+
+Selected columns are captured from the full block-cyclic polar matrices on both primary and auxiliary meshes. For nontrivial target selection or a mask, roundoff-degenerate KS blocks are diagonalized with respect to the selected projector before applying the mask; CL spin blocks remain separate. This uses the existing complete-basis gauge algorithm, generalized to NM and isolated capture. Nontrivial target selection is restricted to a complete KS basis, ordinary capture, replicated coefficients, and no response symmetry (auto explicitly falls back to none). Explicit covariant/TR and numerical TR projection with a nontrivial selection or mask are not yet supported. Existing all-column, no-mask inputs retain the existing paths. The full CWF Hamiltonian and ordinary CWF outputs remain unchanged.
+
+The actual cRPA energy range is a separate model choice; it is not automatically copied from the CWF construction interval. Five small periodic and isolated NM/CL/NC target-selection cases completed successfully; this is functionality evidence, not material convergence. Earlier extended-mode examples have not all been repeated on the final F2 executable.
+
+### Numerical diagnostics and Fourier factor optimization
+
+The optional scalar periodic reciprocal overlap check uses the unweighted K=0 multipole coefficient, not the singular Coulomb kernel. The pair integral is sqrt(4π) times the L=0 radial transform at K=0. The Bloch sum gives S_quad(k); the code reports max diagonal/off-diagonal deviations, RMS and worst k/band indices of C† S_quad(k) C − I. This is a zero-momentum diagnostic, not a finite-K or Lmax convergence proof. No correction or acceptance threshold is imposed.
+
+H1 retains the prepared row plan and bounded high-G workspaces (up to 1024 columns, 64 MiB/rank for tile workspace, not total RSS). F1 reuses harmonic normalization constants, exact identical-center phases and product-ID metadata. F2 groups columns by the exact four-point interpolation stencil, with at most four G columns and disjoint 32-ID chunks. Each G retains its own weights, harmonics, phase and scale. FP64 SIMD-oriented arithmetic preserves the l/m accumulation structure and original output column indices. The additional F2 heap scratch is capped at 8 MiB/rank per call; missing sharing or metadata, small plans and allocation/budget failure fall back to F1 before output. No full-table transpose, approximate merging, or physics approximation is added.
+
+Detailed timers report root and maximum-rank local sums for setup, allocation/plan, mapping, fill, explicit agreement, projection, Gram/selected contraction and release. Maxima of different stages need not refer to the same rank and must not be added as a wall time. F2 counters are root-local; logical stencil reuse is not measured DRAM traffic. See [Release Notes](../RELEASE_NOTES.md) for the cumulative benchmark and numerical limitations.

@@ -53,12 +53,15 @@ int CRPA_SolveDistributed(MPI_Comm comm,const CRPA_Options *o,
                   dcomplex *FH,dcomplex *bare,dcomplex *screened)
 {
   int rank,nr,pr,pc,ir,ic,handle=-1,ctxt=-1,bad=0,info=0;
-  int na=o->na,nf=o->nw*o->nw,b=o->solver_block,one=1,zero=0;
+  const CRPA_OutputSelection *sel=o->output;
+  int na=o->na,nf=sel?sel->ncol:o->nw*o->nw,b=o->solver_block,one=1,zero=0;
+  size_t output=sel?(size_t)sel->count:(size_t)nf*nf;
   int mr,mc,xc,ld,da[9],dx[9],*piv=NULL;
   size_t maxbuf=0,nfh=(size_t)na*nf;
   dcomplex *pack=NULL,*a=NULL,*x=NULL,*fullx=NULL;
   MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&nr);
   bad=b<=0||na<=0||nf<=0||nfreq<=0||!P||!FH||!frequency||o->response||
+      (sel&&(sel->count<=0||!sel->entry||sel->rotations||sel->rotation_stride))||
       o->root<0||o->root>=nr||(rank==o->root&&(!bare||!screened))||
       (long long)na*na>INT_MAX/2||(long long)na*nf>INT_MAX/2;
   if(agreed(comm,bad))return 1;
@@ -152,10 +155,13 @@ int CRPA_SolveDistributed(MPI_Comm comm,const CRPA_Options *o,
     if(MPI_Reduce(rank==o->root?MPI_IN_PLACE:fullx,rank==o->root?fullx:NULL,
                   (int)(2*nfh),MPI_DOUBLE,MPI_SUM,o->root,comm)!=MPI_SUCCESS)bad=1;
     if(rank==o->root&&!bad){
-      dcomplex *bv=bare+(size_t)iw*nf*nf,*wv=screened+(size_t)iw*nf*nf;
-      gram(na,nf,FH,FH,bv);gram(na,nf,FH,fullx,wv);
-      for(size_t i=0;i<(size_t)nf*nf;i++)
-        if(!isfinite(bv[i].r)||!isfinite(bv[i].i)||!isfinite(wv[i].r)||!isfinite(wv[i].i))bad=1;
+      dcomplex *bv=bare+(size_t)iw*output,*wv=screened+(size_t)iw*output;
+      if(sel)bad=CRPA_SelectedGram(na,sel,FH,FH,bv)||CRPA_SelectedGram(na,sel,FH,fullx,wv);
+      else{
+        gram(na,nf,FH,FH,bv);gram(na,nf,FH,fullx,wv);
+        for(size_t i=0;i<output;i++)
+          if(!isfinite(bv[i].r)||!isfinite(bv[i].i)||!isfinite(wv[i].r)||!isfinite(wv[i].i))bad=1;
+      }
     }
     if(agreed(comm,bad)){bad=1;goto done;}
   }

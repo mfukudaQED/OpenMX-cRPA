@@ -1,0 +1,54 @@
+# C2 isolated integration smoke, not a material-converged calculation.
+System.CurrentDirectory ./
+System.Name h_cl
+DATA.PATH ./DFT_DATA19
+level.of.stdout 1
+level.of.fileout 1
+Species.Number 1
+<Definition.of.Atomic.Species
+ H H5.0-s2 H_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number 1
+Atoms.SpeciesAndCoordinates.Unit AU
+<Atoms.SpeciesAndCoordinates
+1 H 10 10 10 0.8 0.2
+Atoms.SpeciesAndCoordinates>
+Atoms.UnitVectors.Unit AU
+<Atoms.UnitVectors
+ 20 0 0
+ 0 20 0
+ 0 0 20
+Atoms.UnitVectors>
+MD.Type NOMD
+MD.maxIter 1
+scf.XcType GGA-PBE
+scf.SpinPolarization on
+scf.SpinOrbit.Coupling off
+orbitalOpt.Method off
+scf.EigenvalueSolver Cluster
+scf.Kgrid 1 1 1
+scf.ElectronicTemperature 1000
+scf.energycutoff 100
+scf.maxIter 100
+scf.criterion 1.0e-6
+scf.Mixing.Type RMM-DIISK
+scf.Init.Mixing.Weight 0.1
+scf.Min.Mixing.Weight 0.001
+scf.Max.Mixing.Weight 0.3
+scf.Mixing.History 5
+scf.Mixing.StartPulay 6
+scf.Mixing.Control.Temp off
+scf.restart off
+CWF.Calc on
+CWF.Guiding.Orbitals AO
+<CWF.Guiding.AOs
+ H s1 1 s2 0
+CWF.Guiding.AOs>
+CWF.window.function Fermi
+CWF.disentangling.Erange -30.0 30.0
+CWF.disentangling.smearing.kBT 0.5 0.5
+CWF.Wannier90.fileout off
+CWF.fileout.flag off
+CWF.Energy.Decomposition off
+CRPA.Calc on
+CRPA.Input crpa.in

@@ -5,7 +5,7 @@ type: software
 authors:
   - family-names: Fukuda
     given-names: Masahiro
-version: 0.1.0
+version: 0.2.0
 abstract: >-
   Native constrained random-phase approximation for the CPU version of OpenMX.
   Native PAO-based screening and complex effective interaction tensors in

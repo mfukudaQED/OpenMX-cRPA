@@ -6,7 +6,7 @@ Obtain the OpenMX 4.0 CPU source, patch 4.0.1 and DFT_DATA19 from the [official 
 
 | Toolchain | Status |
 |---|---|
-| Linux x86-64, Intel oneAPI 2023.0.0 (icc/ifort 2021.8, Intel MPI 2021.8, MKL LP64) | Official 4.0.1 clean build and supplied SrVO3 light run demonstrated on ohtaka |
+| Linux x86-64, Intel oneAPI 2023.0.0 (icc/ifort 2021.8, Intel MPI 2021.8, MKL LP64) | Previous public revision: official 4.0.1 clean build and SrVO3 light run; v0.2.0 source: successful incremental build and one-band La2CuO4 B1 run on ohtaka |
 | Other Linux with matching classic Intel toolchain | Not tested on other systems |
 | GCC/GFortran + Open MPI/MPICH + ScaLAPACK/BLACS + FFTW/LAPACKE | Not yet qualified; adapt upstream makefile and check cRPA-specific MKL interfaces and ABI; do not assume drop-in replacement |
 | New oneAPI with icx/ifx, Windows native, Apple Silicon, GPU | Not tested for this extension |
@@ -30,7 +30,7 @@ bash scripts/build.sh "$OPENMX_SOURCE" "$BUILD_ROOT"
 
 The build root must not exist. The wrapper copies the small integration inputs into an isolated staging directory, runs the existing source preparer, applies the two covariant patches, and invokes `make -j1 openmx` with the parallel MKL link override. It never overwrites upstream or a previous build. The serial first build respects the bundled ELPA module dependencies. Compiler flags are inherited from the preparer, including `-O3 -march=core-avx2 -qopenmp -fcommon`; the recipe therefore targets AVX2-capable x86-64. For a different CPU architecture, adapt the compiler flags and toolchain before building. Build output is `$BUILD_ROOT/native/openmx-derived/source/openmx`; logs are `$BUILD_ROOT/build.log` and `$BUILD_ROOT/ldd.log`.
 
-If source preparation reports a missing or nonunique anchor, check the upstream version and patch. Do not force a replacement. Build from the documented OpenMX 4.0.1 source in a fresh directory. Intel warning #167 concerning const-qualified multidimensional array pointers may appear with the classic compiler; the documented build and light calculation completed with these warnings. Check compiler errors and unresolved libraries in the build logs.
+If source preparation reports a missing or nonunique anchor, check the upstream version and patch. Do not force a replacement. Build from the documented OpenMX 4.0.1 source in a fresh directory. Intel warning #167 concerning const-qualified multidimensional array pointers may appear with the classic compiler; the historical clean build and light calculation completed with these warnings. Check compiler errors and unresolved libraries in the build logs.
 
 ### What the integration changes
 
@@ -45,3 +45,7 @@ Check that the executable exists and is executable, compilation returned zero, a
 Retain the original upstream distribution and its copyright, license and ELPA notices. The source preparer copies build files, not every upstream notice file. Do not redistribute the generated source tree or ELF without fulfilling applicable licensing obligations. Confirm the exact compatible upstream CPU release and patch before a fresh build.
 
 OpenMX 4.0 CPU (2026-04-26) with patch 4.0.1 (2026-05-08) is the demonstrated upstream base. Obtain the original distribution and patch separately; the integrated source is generated locally. See THIRD_PARTY_NOTICES.md in the repository root.
+
+## Updating to v0.2.0
+
+Use a new isolated build directory with the same official upstream version and matching DFT_DATA19. Changes to capture/input structures require rebuilding against this version; do not reuse objects from earlier public releases. The successful F2 incremental build reused compatible development objects and rebuilt two changed translation units without warnings. A fresh clean build of this publication package has not been performed. Ordinary installation and execution do not require a reference-comparison harness.

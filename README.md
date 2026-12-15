@@ -6,7 +6,7 @@ OpenMX-cRPA calculates effective electron–electron interactions in localized o
 
 | | |
 |---|---|
-| Version | 0.1.0 |
+| Version | 0.2.0 |
 | OpenMX | CPU 4.0 with patch 4.0.1 |
 | Platform | Linux x86-64 (AVX2), Intel oneAPI 2023.0.0 |
 | Parallelism | MPI + OpenMP, Intel MKL |
@@ -20,6 +20,10 @@ OpenMX-cRPA calculates effective electron–electron interactions in localized o
 - Crystal symmetry reduction, distributed q-point parallelism, and local or distributed Gram matrix accumulation.
 - Independent Coulomb and dielectric energy cutoffs for static screening, retaining the full bare Coulomb interaction.
 - Complex four-index interaction tensors for onsite U, interorbital U', exchange J, intercell V, and other matrix elements.
+- Periodic and isolated static/dynamic RPA and weighted cRPA for scalar, collinear and noncollinear (including SOC) states in supported combinations.
+- AO, HO, MO and explicit complex NC guides; independent correlated CWF column selection and optional energy mask.
+- Selected tensor elements and Hubbard, onsite and distance presets.
+- Optional PAO overlap and high-G timing diagnostics; exact stencil-blocked FP64 Fourier Fill acceleration.
 
 ## Installation
 
@@ -48,7 +52,8 @@ export RUN_DIR="$HOME/calculations/srvo3-crpa-01"
 mkdir -p "$(dirname "$RUN_DIR")"
 bash "$CRPA_ROOT/scripts/prepare_srvo3.sh" "$DFT_DATA" "$RUN_DIR" light
 cd "$RUN_DIR"
-export OMP_NUM_THREADS=4 MKL_NUM_THREADS=1
+export OMP_NUM_THREADS=4
+unset MKL_NUM_THREADS
 export OMP_DYNAMIC=FALSE OMP_MAX_ACTIVE_LEVELS=1
 export OMP_PLACES=cores OMP_PROC_BIND=close OMP_STACKSIZE=256M
 export TMPDIR="$RUN_DIR/tmp" TMP="$RUN_DIR/tmp" TEMP="$RUN_DIR/tmp"
@@ -96,9 +101,21 @@ For static reciprocal direct screening, the optional `CRPA.Dielectric.Cutoff.Ry`
 | GaAs | Eight Ga/As s and p guides |
 | La2CuO4 | Five Cu d guides |
 
-Static calculations have completed for all three systems. A fresh build from official OpenMX 4.0.1 and the supplied SrVO3 light calculation were demonstrated with the documented Intel toolchain on a 128-core CPU node. The serial build took approximately 375 s; the example took 114.49 s of maximum-rank OpenMX time, including 53.66 s for cRPA. These are illustrative single-run timings, not performance guarantees or converged material parameters.
+Static calculations have completed for all three systems. The preceding public revision demonstrated a fresh build from official OpenMX 4.0.1 and the supplied SrVO3 light calculation with the documented Intel toolchain on a 128-core CPU node. The serial build took approximately 375 s; the example took 114.49 s of maximum-rank OpenMX time, including 53.66 s for cRPA. These are illustrative single-run timings, not performance guarantees or converged material parameters.
 
-The demonstrated scope is periodic nonmagnetic scalar calculations, SOC off, uncontracted PAOs, Gamma-centered meshes, real AO/Poly guides and static reciprocal direct cRPA. Dynamic response, magnetic/SOC calculations, GPU execution and other compiler stacks are not established by these examples. See [Method and limitations](docs/METHOD.md).
+The established static material examples are supplemented by successful lightweight periodic CL/NC/SOC, isolated closed/open-shell, dynamic, selected-output and target-subspace examples. These demonstrate specific supported combinations, not convergence or general accuracy for arbitrary materials. F2 was built incrementally and demonstrated on the one-band La2CuO4 B1 case; earlier examples were not rerun on this exact executable. Use uncontracted PAOs and converged NOMD electronic states. For ordinary SOC use full q with symmetry none and numerical TR projection off. GPU execution and other compiler stacks remain unqualified. See [Method and limitations](docs/METHOD.md) and [extended examples](native/examples/README.md).
+
+## v0.2.0 performance and numerical diagnostics
+
+The one-band La2CuO4 benchmark retains the 81 Ry bare cutoff and 10 Ry dielectric cutoff (four nodes, 32 MPI × 16 OpenMP, four q groups).
+
+| Timing metric (s) | Original Issue #2 | F2 | Speedup |
+|---|---:|---:|---:|
+| High-G time sum | 24285.876 | 2219.047 | 10.94x |
+| q processing time sum | 26245.811 | 3623.510 | 7.24x |
+| Overall time | 6857 | 1025.895 | ~6.68x |
+
+The original overall time is wall time; F2 is OpenMX maximum-rank computation time. The overall ratio is approximate. Summed q times are not wall time; node allocations differed. Relative to the reproduced H1 baseline, the maximum absolute screened difference over 27 complex elements is 1.70e-12 eV. The [one-band example](native/examples/M6a_La2CuO4_oneband/README.md) addresses Issue #1 convergence and Issue #2 performance, with opt-in `CRPA.Coulomb.OverlapCheck` and `CRPA.Timing.Detailed`. The chosen cutoffs and quadrature are not universal convergence parameters. See [Release Notes](RELEASE_NOTES.md).
 
 ## Documentation
 
@@ -113,7 +130,7 @@ The demonstrated scope is periodic nonmagnetic scalar calculations, SOC off, unc
 
 ## Citation
 
-If you use OpenMX-cRPA in research, cite the software (Masahiro Fukuda, OpenMX-cRPA, version 0.1.0; see [CITATION.cff](CITATION.cff)) and the relevant OpenMX, CWF and cRPA literature.
+If you use OpenMX-cRPA in research, cite the software (Masahiro Fukuda, OpenMX-cRPA, version 0.2.0; see [CITATION.cff](CITATION.cff)) and the relevant OpenMX, CWF and cRPA literature.
 
 ## AI-assisted development
 

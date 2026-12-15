@@ -25,7 +25,8 @@ module purge
 module load oneapi_compiler/2023.0.0 oneapi_mkl/2023.0.0 oneapi_mpi/2023.0.0
 export I_MPI_COLL_EXTERNAL=no I_MPI_FABRICS=shm:ofi FI_PROVIDER=psm3
 export UCX_TLS='self,sm,ud'
-export MKL_NUM_THREADS=1 OMP_DYNAMIC=FALSE OMP_MAX_ACTIVE_LEVELS=1
+export OMP_DYNAMIC=FALSE OMP_MAX_ACTIVE_LEVELS=1
+unset MKL_NUM_THREADS
 export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export OMP_PLACES=cores OMP_PROC_BIND=close OMP_STACKSIZE=256M
 srun --mpi=pmi2 --cpu-bind=cores --ntasks="$SLURM_NTASKS" --cpus-per-task="$OMP_NUM_THREADS" "$BIN" SrVO3_t2g.dat -nt "$OMP_NUM_THREADS" > openmx.log 2>&1

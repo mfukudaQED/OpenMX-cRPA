@@ -8,7 +8,7 @@ def apply(path):
     """Insert the one reviewed hook into an isolated OpenMX CWF source."""
     source = path.read_text(encoding="utf-8")
     anchor = "  if (CRPA_OpenMXInput.enabled && !crpa_aux) {\n    int nwld=myworld2+1"
-    replacement = """  if (CRPA_OpenMXInput.enabled && !crpa_aux &&
+    replacement = """  if (CRPA_OpenMXInput.enabled && !crpa_aux && !crpa_run.nspinor &&
       CRPA_OpenMXInput.symmetry==CRPA_SYMMETRY_COVARIANT) {
     CRPA_DriverCovariant(&crpa_run,MP,order_GA,size_H1,H1,S1,
                         crpa_poly_min,crpa_poly_max);

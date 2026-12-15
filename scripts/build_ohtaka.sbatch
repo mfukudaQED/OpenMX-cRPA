@@ -16,5 +16,6 @@ module purge
 module load oneapi_compiler/2023.0.0 oneapi_mkl/2023.0.0 oneapi_mpi/2023.0.0
 export I_MPI_COLL_EXTERNAL=no I_MPI_FABRICS=shm:ofi FI_PROVIDER=psm3
 export UCX_TLS='self,sm,ud'
-export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_DYNAMIC=FALSE
+export OMP_NUM_THREADS=1 OMP_DYNAMIC=FALSE
+unset MKL_NUM_THREADS
 bash "$ROOT/scripts/build.sh" "$2" "$3"

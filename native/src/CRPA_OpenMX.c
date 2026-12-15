@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <math.h>
 #include <limits.h>
+#include <float.h>
+#include <string.h>
 
 #ifdef CRPA_OPENMX
 typedef struct {
@@ -146,7 +148,7 @@ void CRPA_DriverCovariant(CRPA_Production *run,const int *MP,const int *order_GA
   CRPA_CaptureFree(&run->primary);
   run->completed=0;
   if(CRPA_CovariantMesh(comm,Host_ID,n,nw,run->plan.kdims,run->origin[0],ao,a,b,nHS,hs,guide,
-      in->ewald.ft_nphi,mu,beta,crpa_poly_weight,&window,&run->primary))
+      in->ewald.ft_nphi,mu,beta,crpa_poly_weight,&window,0,&run->primary))
     CRPA_DriverAbort("primary covariant H/S, guide or symmetry multiplet unsupported");
   run->completed=1;
   double charge=0;
@@ -155,10 +157,204 @@ void CRPA_DriverCovariant(CRPA_Production *run,const int *MP,const int *order_GA
   if(rank==Host_ID){printf("[cRPA] Covariant primary charge %.12g; original %.12g; delta %.6g at fixed mu\n",
        charge,charge0,charge-charge0);fflush(stdout);}
   if(CRPA_CovariantMesh(comm,Host_ID,n,nw,run->plan.auxdims,run->origin[1],ao,a,b,nHS,hs,guide,
-      in->ewald.ft_nphi,mu,beta,crpa_poly_weight,&window,&run->auxiliary))
+      in->ewald.ft_nphi,mu,beta,crpa_poly_weight,&window,in->distribute_aux_c,&run->auxiliary))
     CRPA_DriverAbort("auxiliary covariant H/S, guide or symmetry multiplet unsupported");
   run->completed=2;
   free(ao);free(guide);free(hs);free(c.GA_AN);free(c.orb);
+}
+
+/* For exact (to roundoff) degenerate blocks, diagonalize the target
+   projector in the KS basis. Full molecular C is square, so obtain the
+   captured polar factor from C Q = A, without changing upstream CWFs. */
+#ifndef F77_NAME
+#define F77_NAME(l,u) l##_
+#endif
+extern void F77_NAME(zgesv,ZGESV)(int*,int*,dcomplex*,int*,int*,dcomplex*,int*,int*);
+extern void F77_NAME(zheev,ZHEEV)(char*,char*,int*,dcomplex*,int*,double*,dcomplex*,int*,double*,int*);
+static int molecular_block_end(const CRPA_State *s,int start)
+{
+  int limit=s->collinear&&start<s->nb/2?s->nb/2:s->nb;
+  int end=start+1;
+  double e=s->E[start],tol=64*DBL_EPSILON*fmax(1.0,fabs(e));
+  while(end<limit&&fabs(s->E[end]-e)<=tol)end++;
+  return end;
+}
+static int molecular_rotate(MPI_Comm comm,int root,CRPA_State *s,double mu,double beta,
+             dcomplex **owned_c,double **owned_scalars)
+{
+  int rank,bad=0,all=0,n=s->nb,nw=s->nw,blocks=0;
+  MPI_Comm_rank(comm,&rank);
+  for(int i=0;i<n;){int j=molecular_block_end(s,i);if(j-i>1)blocks++;i=j;}
+  if(!blocks)return 0;
+  if((long long)n*n>INT_MAX/2||!s->C||!s->A||!s->d||!s->df||
+     n!=(s->nspinor?s->nao*2:s->nao))return 1;
+  dcomplex *C=malloc((size_t)n*n*sizeof(*C));
+  double *sc=malloc((size_t)4*n*sizeof(*sc));
+  bad=!C||!sc;
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all){
+    free(C);free(sc);return 1;
+  }
+  if(rank==root){
+    dcomplex *lu=malloc((size_t)n*n*sizeof(*lu)),*Q=malloc((size_t)n*nw*sizeof(*Q));
+    int *ip=malloc((size_t)n*sizeof(*ip)),info=0;
+    bad=!lu||!Q||!ip;
+    if(!bad){
+      memcpy(lu,s->C,(size_t)n*n*sizeof(*lu));
+      memcpy(C,s->C,(size_t)n*n*sizeof(*C));
+      memcpy(Q,s->A,(size_t)n*nw*sizeof(*Q));
+      memcpy(sc,s->E,(size_t)n*sizeof(double));
+      memcpy(sc+n,s->f,(size_t)n*sizeof(double));
+      memcpy(sc+2*n,s->df,(size_t)n*sizeof(double));
+      memcpy(sc+3*n,s->d,(size_t)n*sizeof(double));
+      F77_NAME(zgesv,ZGESV)(&n,&nw,lu,&n,ip,Q,&n,&info);
+      bad=info!=0;
+    }
+    /* Catch a failed or ill-conditioned reconstruction before rotating. */
+    for(int i=0;i<n&&!bad;i++){
+      double d=0;
+      for(int a=0;a<nw;a++){dcomplex z=Q[i+(size_t)a*n];d+=z.r*z.r+z.i*z.i;}
+      if(!isfinite(d)||fabs(d-s->d[i])>1e-8)bad=1;
+    }
+    for(int first=0;first<n&&!bad;){
+      int end=molecular_block_end(s,first),m=end-first;
+      if(m>1){
+        int lw=2*m-1;char job='V',uplo='U';
+        dcomplex *G=malloc((size_t)m*m*sizeof(*G)),*work=malloc((size_t)lw*sizeof(*work));
+        double *ev=malloc((size_t)m*sizeof(*ev)),*rw=malloc((size_t)(3*m-2)*sizeof(*rw));
+        if(!G||!work||!ev||!rw)bad=1;
+        if(!bad){
+          for(int j=0;j<m;j++)for(int i=0;i<m;i++){
+            dcomplex z={0,0};
+            for(int a=0;a<nw;a++){
+              dcomplex x=Q[first+i+(size_t)a*n],y=Q[first+j+(size_t)a*n];
+              z.r+=x.r*y.r+x.i*y.i;z.i+=x.i*y.r-x.r*y.i;
+            }
+            G[i+(size_t)j*m]=z;
+          }
+          F77_NAME(zheev,ZHEEV)(&job,&uplo,&m,G,&m,ev,work,&lw,rw,&info);
+          if(info)bad=1;
+          double e=0;
+          for(int j=first;j<end;j++)e+=s->E[j]/m;
+          double t=exp(-fabs((e-mu)*beta)),f=e>=mu?t/(1+t):1/(1+t);
+          for(int j=0;j<m&&!bad;j++){
+            if(!isfinite(ev[j])||ev[j]<-1e-8||ev[j]>1+1e-8){bad=1;break;}
+            sc[first+j]=e;sc[n+first+j]=f;sc[2*n+first+j]=-beta*t/((1+t)*(1+t));
+            sc[3*n+first+j]=fmax(0,fmin(1,ev[j]));
+            for(int i=0;i<n;i++){
+              dcomplex z={0,0};
+              for(int k=0;k<m;k++){
+                dcomplex x=s->C[i+(size_t)(first+k)*n],y=G[k+(size_t)j*m];
+                z.r+=x.r*y.r-x.i*y.i;z.i+=x.r*y.i+x.i*y.r;
+              }
+              C[i+(size_t)(first+j)*n]=z;
+            }
+          }
+        }
+        free(G);free(work);free(ev);free(rw);
+      }
+      first=end;
+    }
+    free(lu);free(Q);free(ip);
+    if(!bad)printf("[cRPA] Isolated target projector: rotated %d roundoff-degenerate KS blocks\n",blocks);
+  }
+  if(MPI_Bcast(&bad,1,MPI_INT,root,comm)!=MPI_SUCCESS||bad){free(C);free(sc);return 1;}
+  if(MPI_Bcast(C,2*n*n,MPI_DOUBLE,root,comm)!=MPI_SUCCESS||
+     MPI_Bcast(sc,4*n,MPI_DOUBLE,root,comm)!=MPI_SUCCESS){free(C);free(sc);return 1;}
+  s->C=C;s->E=sc;s->f=sc+n;s->df=sc+2*n;s->d=sc+3*n;
+  *owned_c=C;*owned_scalars=sc;
+  return 0;
+}
+
+/* Finite molecular response. Preserve integer closed-shell C1; use
+   the thermal fixed-number static response for general C2 states. */
+static int isolated_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
+    const CRPA_AO *ao,CRPA_OpenMXContext *ctx,const CRPA_EwaldOptions *ewald,
+    double cutoff,int nfreq,const dcomplex *frequency,dcomplex *bare,dcomplex *screened)
+{
+  int rank,nr,bad=0,all=0,np=0,closed=0;
+  CRPA_State molecular={0};
+  CRPA_Pair *pair=NULL;
+  CRPA_ReciprocalTable *table=NULL;
+  dcomplex *v=NULL,*L=NULL;
+  double *occupation=NULL,*rotated_scalars=NULL,nelec=0;
+  dcomplex *rotated_c=NULL;
+  MPI_Comm_rank(comm,&rank);MPI_Comm_size(comm,&nr);
+  bad=!state||!ewald||!frequency||nfreq<=0||opt.nk!=1||opt.nw<=0||
+      opt.root<0||opt.root>=nr||opt.chol_trace_tol!=0||
+      opt.symmetry!=CRPA_SYMMETRY_NONE||!isfinite(cutoff)||cutoff<0;
+  if(!bad)bad=(state->nspinor!=0&&state->nspinor!=2)||
+      (state->collinear&&state->nspinor!=2)||
+      state->nao<=0||state->nao>INT_MAX/2||
+      state->nb!=(state->nspinor?2*state->nao:state->nao)||
+      state->nb<=1||!state->f||!state->df||!state->E||!isfinite(opt.kbt)||opt.kbt<=0;
+  if(!bad){
+    molecular=*state;
+    double count=0;
+    for(int i=0;i<state->nb;i++){
+      if(!isfinite(state->f[i])||state->f[i]<0||state->f[i]>1)bad=1;
+      count+=(state->nspinor?1:2)*state->f[i];
+    }
+    for(int i=1;i<=atomnum;i++)nelec+=Spe_Core_Charge[WhatSpecies[i]];
+    nelec-=system_charge;
+    closed=CRPA_IsolatedClosedShell(state,nelec);
+    if(!isfinite(nelec)||(!closed&&fabs(nelec-count)>1e-8))bad=1;
+    if(closed){
+      occupation=malloc((size_t)state->nb*sizeof(*occupation));
+      if(!occupation)bad=1;
+      else for(int i=0;i<state->nb;i++)occupation[i]=state->f[i]>=0.5?1.0:0.0;
+    }
+  }
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all){
+    if(rank==opt.root)fprintf(stderr,"CRPA: isolated full-band state or common-mu electron count is inconsistent\n");
+    bad=1;goto done;
+  }
+  if(closed){
+    molecular.f=occupation;opt.kbt=0;
+    if(rank==opt.root){
+      int nocc=(int)(nelec/2+0.5);
+      printf("[cRPA] Isolated integer closed shell: electrons=%.12g charge=%.12g gap_Ha=%.12g (SCF mu retained)\n",
+             nelec,system_charge,state->E[nocc]-state->E[nocc-1]);fflush(stdout);
+    }
+  }else{
+    if(opt.constrained&&molecular_rotate(comm,opt.root,&molecular,ChemP,1.0/opt.kbt,
+                                         &rotated_c,&rotated_scalars)){
+      if(rank==opt.root)fprintf(stderr,"CRPA: isolated degenerate projector reconstruction/rotation failed\n");
+      bad=1;goto done;
+    }
+    if(rank==opt.root)printf("[cRPA] Isolated thermal fixed-N: electrons=%.12g charge=%.12g kBT_Ha=%.12g\n",nelec,system_charge,opt.kbt);
+  }
+  bad=CRPA_BuildIsolatedPairs(state->nao,ao,&np,&pair);
+  if(!bad&&(long long)np*np>INT_MAX/2)bad=1;
+  if(!bad&&rank==opt.root){v=malloc((size_t)np*np*sizeof(*v));bad=!v;}
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all){bad=1;goto done;}
+  if(CRPA_ReciprocalPrepare(comm,opt.root,np,pair,ao,CRPA_OpenMX_Orbital,ctx,
+         crpa_ao_type,crpa_radial,ewald,1,0,&table)){bad=1;goto done;}
+  bad=CRPA_IsolatedCoulomb(comm,opt.root,np,table,ewald,v);
+  CRPA_ReciprocalFree(table);table=NULL;
+  if(!bad&&rank==opt.root)bad=CRPA_Factor(np,v,cutoff,&opt.na,&L);
+  free(v);v=NULL;
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all){bad=1;goto done;}
+  if(MPI_Bcast(&opt.na,1,MPI_INT,opt.root,comm)!=MPI_SUCCESS||
+     opt.na<=0||(long long)opt.na*np>INT_MAX/2){bad=1;goto done;}
+  if(rank!=opt.root)L=malloc((size_t)opt.na*np*sizeof(*L));
+  bad=!L;
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all){bad=1;goto done;}
+  if(MPI_Bcast(L,2*opt.na*np,MPI_DOUBLE,opt.root,comm)!=MPI_SUCCESS){bad=1;goto done;}
+  opt.np=np;opt.response=NULL;
+  size_t nout=CRPA_OutputCount(&opt);
+  if(!nout||nout>SIZE_MAX/(size_t)nfreq/sizeof(dcomplex)){bad=1;goto done;}
+  if(rank==opt.root){printf("[cRPA] Isolated Coulomb rank %d/%d; molecular response\n",opt.na,np);fflush(stdout);}
+  for(int iw=0;iw<nfreq;){
+    int count=nfreq-iw,tile=opt.frequency_tile>0?opt.frequency_tile:1;
+    if(count>tile)count=tile;
+    if(CRPA_ResponseIsolatedBatch(comm,&opt,&molecular,pair,L,count,frequency+iw,
+       rank==opt.root?bare+(size_t)iw*nout:NULL,
+       rank==opt.root?screened+(size_t)iw*nout:NULL)){bad=1;break;}
+    iw+=count;
+  }
+done:
+  CRPA_ReciprocalFree(table);free(v);free(L);free(pair);free(occupation);free(rotated_c);free(rotated_scalars);
+  return bad;
 }
 
 static int openmx_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
@@ -167,7 +363,7 @@ static int openmx_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
                 int nfreq,const dcomplex *frequency,
                 dcomplex *bare,dcomplex *screened,int nq,const double (*qlist)[3],
                 const double *qweight,int nR,const int (*R)[3],int ngroups,size_t cache_bytes,
-                const CRPA_GammaPlan *plan,const CRPA_State *aux,int aux_nk)
+                const CRPA_GammaPlan *plan,const CRPA_State *aux,int aux_nk,int isolated)
 {
   int GA_AN,wan,tno,i,j,nao=0,bad=0,global;
   CRPA_AO *ao=NULL;
@@ -178,7 +374,9 @@ static int openmx_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
   double a[3][3],b[3][3];
   /* Contracted orbitals require globally available CntCoes; do not
      silently substitute the primitive PAOs. */
-  if(!MP||!state||SpinP_switch!=0||SO_switch!=0||Cnt_switch!=0||atomnum<=0)
+  if(!MP||!state||Cnt_switch!=0||atomnum<=0||
+     !((SpinP_switch==0&&SO_switch==0&&state[0].nspinor==0)||
+       ((SpinP_switch==1||SpinP_switch==3)&&state[0].nspinor==2&&(!isolated||opt.symmetry==CRPA_SYMMETRY_NONE))))
     bad=1;
   if(!bad)for(GA_AN=1;GA_AN<=atomnum;GA_AN++){
     wan=WhatSpecies[GA_AN];tno=Spe_Total_CNO[wan];
@@ -207,30 +405,36 @@ static int openmx_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
       if(c.GA_AN[k]){bad=1;break;}
       c.GA_AN[k]=GA_AN;c.orb[k]=i;
       ao[k].rc=Spe_Atom_Cut1[wan];
-      ao[k].atom=GA_AN;ao[k].guides=CWF_Num_predefined[wan];
+      ao[k].atom=GA_AN;ao[k].guides=CWF_Guiding_Orbital==3?0:CWF_Num_predefined[wan];
       if(crpa_ao_type(&c,k,&ao[k].species,&ao[k].orb,&ao[k].ell,&ao[k].radial,&ao[k].mag))bad=1;
       for(j=0;j<3;j++)ao[k].tau[j]=Gxyz[GA_AN][j+1];
     }
   }
   if(!bad)for(i=0;i<nao;i++)if(!c.GA_AN[i])bad=1;
-  for(i=0;i<3;i++)for(j=0;j<3;j++){
+  if(!isolated)for(i=0;i<3;i++)for(j=0;j<3;j++){
     a[i][j]=tv[i+1][j+1];b[i][j]=rtv[i+1][j+1];
   }
   if(MPI_Allreduce(&bad,&global,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS)global=1;
+  if(!global&&isolated){
+    global=isolated_run(comm,opt,state,ao,&c,ewald,cutoff,nfreq,frequency,bare,screened);
+    goto done;
+  }
   if(!global&&ewald&&ewald->reciprocal){
     eo=*ewald;
-    int exchange=plan&&opt.symmetry!=CRPA_SYMMETRY_NONE&&!eo.reciprocal_cholesky;
+    int exchange=plan&&!state[0].nspinor&&opt.symmetry!=CRPA_SYMMETRY_NONE&&!eo.reciprocal_cholesky;
     if(!frequency||nfreq<=0)exchange=0;
     else for(int iw=0;iw<nfreq;iw++)if(frequency[iw].r!=0||frequency[iw].i!=0)exchange=0;
     bad=CRPA_BuildPairs(nao,ao,a,b,&np,&products);
     if(MPI_Allreduce(&bad,&global,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS)global=1;
     if(!global)global=CRPA_ReciprocalPrepare(comm,opt.root,np,products,ao,CRPA_OpenMX_Orbital,&c,
                           crpa_ao_type,crpa_radial,&eo,exchange,exchange&&opt.symmetry==CRPA_SYMMETRY_COVARIANT,&table);
-    if(!global&&opt.symmetry==CRPA_SYMMETRY_COVARIANT&&!CRPA_ReciprocalCovariant(table)){
+    if(!global&&!state[0].nspinor&&opt.symmetry==CRPA_SYMMETRY_COVARIANT&&!CRPA_ReciprocalCovariant(table)){
       int rank;MPI_Comm_rank(comm,&rank);
       if(rank==opt.root)fprintf(stderr,"CRPA: covariant shell quadrature is not supported for these AO/grid settings\n");
       global=1;
     }
+    if(!global&&eo.overlap_check)
+      global=CRPA_ReciprocalOverlapCheck(comm,opt.root,table,products,opt.nk,state);
     free(products);products=NULL;
     eo.table=table;ewald=&eo;
   }
@@ -244,6 +448,7 @@ static int openmx_run(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
     else global=CRPA_Main(comm,opt,state,kq,ao,nao,a,b,q,
        CRPA_OpenMX_Orbital,&c,ewald,cutoff,nfreq,frequency,bare,screened);
   }
+done:
   CRPA_ReciprocalFree(table);
   free(ao);free(c.GA_AN);free(c.orb);free(c.chi);free(c.cache);
   return global;
@@ -255,7 +460,18 @@ int CRPA_OpenMX(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
                 dcomplex *bare,dcomplex *screened)
 {
   return openmx_run(comm,opt,state,kq,MP,q,ewald,cutoff,nfreq,frequency,
-                    bare,screened,0,NULL,NULL,0,NULL,0,0,NULL,NULL,0);
+                    bare,screened,0,NULL,NULL,0,NULL,0,0,NULL,NULL,0,0);
+}
+
+int CRPA_OpenMXCapturedIsolated(MPI_Comm comm,CRPA_Options opt,const CRPA_Capture *cap,
+                 const int *MP,const CRPA_EwaldOptions *ewald,double cutoff,
+                 int nfreq,const dcomplex *frequency,dcomplex *bare,dcomplex *screened)
+{
+  int bad=!cap||!cap->finished||!cap->state||cap->nk!=1||cap->panels.target||
+      opt.nk!=1||opt.nw!=cap->nw||!MP||Solver!=2,all;
+  if(MPI_Allreduce(&bad,&all,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS||all)return 1;
+  return openmx_run(comm,opt,cap->state,NULL,MP,NULL,ewald,cutoff,nfreq,frequency,
+        bare,screened,0,NULL,NULL,0,NULL,1,0,NULL,NULL,0,1);
 }
 
 /* Entry after CRPA_CaptureFinish on the parent communicator. */
@@ -267,7 +483,7 @@ int CRPA_OpenMXCapturedQ(MPI_Comm comm,CRPA_Options opt,const CRPA_Capture *cap,
 {
   int bad=0,global,nk=1,*map=NULL;
   double q[3];
-  if(!cap||!cap->state||!cap->finished||!dims||!qstep||!MP)bad=1;
+  if(!cap||!cap->state||!cap->finished||cap->panels.target||!dims||!qstep||!MP)bad=1;
   if(!bad)for(int l=0;l<3;l++){
     if(dims[l]<=0||nk>INT_MAX/dims[l]){bad=1;break;}
     nk*=dims[l];q[l]=(double)qstep[l]/dims[l];
@@ -295,7 +511,7 @@ int CRPA_OpenMXCapturedMesh(MPI_Comm comm,CRPA_Options opt,const CRPA_Capture *c
 {
   int bad=0,global,nk=1,*map=NULL;
   double (*q)[3]=NULL;
-  if(!cap||!cap->finished||!cap->state||!dims||!qstep||!qweight||!MP||nq<=0)bad=1;
+  if(!cap||!cap->finished||!cap->state||cap->panels.target||!dims||!qstep||!qweight||!MP||nq<=0)bad=1;
   if(!bad)for(int l=0;l<3;l++){
     if(dims[l]<=0||nk>INT_MAX/dims[l]){bad=1;break;}
     nk*=dims[l];
@@ -315,7 +531,7 @@ int CRPA_OpenMXCapturedMesh(MPI_Comm comm,CRPA_Options opt,const CRPA_Capture *c
   if(!global){
     opt.kbt=cap->kbt;
     global=openmx_run(comm,opt,cap->state,map,MP,NULL,ewald,cutoff,nfreq,
-             frequency,bare,screened,nq,(const double (*)[3])q,qweight,nR,R,ngroups,cache_bytes,NULL,NULL,0);
+             frequency,bare,screened,nq,(const double (*)[3])q,qweight,nR,R,ngroups,cache_bytes,NULL,NULL,0,0);
   }
   free(map);free(q);return global;
 }
@@ -335,13 +551,17 @@ int CRPA_OpenMXCapturedBZ(MPI_Comm comm,CRPA_Options opt,
   if(!bad)bad=!main->finished||!aux->finished||!main->state||!aux->state||
        main->nk!=plan->nk||aux->nk!=plan->naux||main->nao!=aux->nao||
        main->nb!=aux->nb||main->nw!=aux->nw||opt.nw!=main->nw||
-       main->kbt!=aux->kbt||main->mu!=aux->mu||opt.nk!=main->nk;
+       main->state[0].nspinor!=aux->state[0].nspinor||
+       main->kbt!=aux->kbt||main->mu!=aux->mu||opt.nk!=main->nk||main->panels.target||
+       (aux->panels.target&&(!aux->generated||opt.symmetry!=CRPA_SYMMETRY_COVARIANT||
+        !ewald||!ewald->reciprocal||ewald->reciprocal_cholesky||opt.solver_block<=0));
   if(MPI_Allreduce(&bad,&global,1,MPI_INT,MPI_MAX,comm)!=MPI_SUCCESS)return 1;
   if(global)return 1;
   opt.kbt=main->kbt;
   opt.generated[0]=main->generated;opt.generated[1]=aux->generated;
+  opt.coeff_panels=aux->panels.target?&aux->panels:NULL;
   return openmx_run(comm,opt,main->state,NULL,MP,NULL,ewald,cutoff,
         nfreq,frequency,bare,screened,0,NULL,NULL,nR,R,ngroups,cache_bytes,
-        plan,aux->state,aux->nk);
+        plan,aux->state,aux->nk,0);
 }
 #endif

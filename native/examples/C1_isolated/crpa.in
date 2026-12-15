@@ -1,0 +1,19 @@
+# C1 closed-shell isolated molecular response; no periodic k/q mesh.
+CRPA.Calc on
+CRPA.Mode cRPA
+CRPA.Subspace.Method weighted
+CRPA.Num.Bands 4
+CRPA.Coulomb.Method isolated
+CRPA.Coulomb.Cutoff.Ry 20.0
+# Continuous K radial, cos(theta), and azimuth quadrature.
+CRPA.Coulomb.Grid 48 24 48
+# Local PAO product multipole radial, polar and azimuth quadrature.
+CRPA.Coulomb.Fourier.Grid 48 16 32
+CRPA.Coulomb.Fourier.Lmax 6
+CRPA.Coulomb.Fourier.DK 0.02
+CRPA.Product.Tolerance 1e-8
+CRPA.Solver.Block 16
+CRPA.Transition.Block 4
+CRPA.Frequency.Tile 2
+CRPA.Frequency 0.0 0.0
+CRPA.Frequency 0.0 2.0

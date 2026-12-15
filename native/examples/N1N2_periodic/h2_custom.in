@@ -1,0 +1,31 @@
+# Lightweight normal cRPA run; no cutoff or mesh convergence claim.
+CRPA.Calc on
+CRPA.Mode cRPA
+CRPA.Subspace.Method weighted
+CRPA.Num.Bands 8
+CRPA.Qgrid 3 1 1
+CRPA.Qzero.Split 2 2 2
+CRPA.Coulomb.Method reciprocal
+CRPA.Coulomb.Cutoff.Ry 3.0
+CRPA.Coulomb.Factor direct
+CRPA.Coulomb.Fourier.Grid 24 8 16
+CRPA.Coulomb.Fourier.Lmax 4
+CRPA.Coulomb.Fourier.DK 0.05
+CRPA.Product.Tolerance 1e-6
+CRPA.Solver.Block 16
+CRPA.Qgroups 1
+CRPA.Cache.MiB 32
+CRPA.Transition.Block 32
+CRPA.Frequency.Tile 2
+CRPA.Symmetry none
+CRPA.Auxiliary.Coefficients replicated
+CRPA.Frequency 0.0 0.0
+CRPA.Frequency 0.0 2.0
+CRPA.R 0 0 0
+# A two-center, cell-crossing complex spinor trial orbital pair.
+CRPA.Guide.Term 1 1 1 0 0 0 0 0.7071067811865475 0.0
+CRPA.Guide.Term 1 2 1 0 -1 0 0 0.0 0.7071067811865475
+CRPA.Guide.Term 2 1 1 1 0 0 0 0.7071067811865475 0.0
+CRPA.Guide.Term 2 2 1 1 -1 0 0 0.0 -0.7071067811865475
+CRPA.Guide.Center 1 1 0.0 6.0 6.0
+CRPA.Guide.Center 2 1 0.0 6.0 6.0

@@ -1,0 +1,56 @@
+# Small periodic integration smoke case; not a converged material benchmark.
+System.CurrentDirectory    ./
+System.Name                h2_custom
+DATA.PATH                  ./DFT_DATA19
+level.of.stdout            1
+level.of.fileout           1
+Species.Number             1
+<Definition.of.Atomic.Species
+ H H5.0-s2 H_PBE19
+Definition.of.Atomic.Species>
+Atoms.Number               2
+Atoms.SpeciesAndCoordinates.Unit FRAC
+<Atoms.SpeciesAndCoordinates
+1 H 0.08 0.5 0.5 0.5 0.5 90.0 0.0 0.0 0.0 0 off
+2 H 0.92 0.5 0.5 0.5 0.5 90.0 0.0 0.0 0.0 0 off
+Atoms.SpeciesAndCoordinates>
+Atoms.UnitVectors.Unit     AU
+<Atoms.UnitVectors
+ 12.0 0.0 0.0
+ 0.0 12.0 0.0
+ 0.0 0.0 12.0
+Atoms.UnitVectors>
+MD.Type                    NOMD
+MD.maxIter                 1
+scf.XcType                 GGA-PBE
+scf.SpinPolarization       NC
+scf.SpinOrbit.Coupling      off
+orbitalOpt.Method          off
+scf.EigenvalueSolver       Band
+scf.Generation.Kpoint      GCenter
+scf.Kgrid                  3 1 1
+scf.ElectronicTemperature  1000.0
+scf.energycutoff           100.0
+scf.maxIter                100
+scf.criterion              1.0e-6
+scf.Mixing.Type            RMM-DIISK
+scf.Init.Mixing.Weight     0.1
+scf.Min.Mixing.Weight      0.001
+scf.Max.Mixing.Weight      0.3
+scf.Mixing.History         5
+scf.Mixing.StartPulay      6
+scf.Mixing.Control.Temp    off
+scf.restart                off
+CWF.Calc                   on
+CWF.window.function        Fermi
+CWF.disentangling.Erange    -30.0 30.0
+CWF.disentangling.smearing.kBT 0.5 0.5
+CWF.Guiding.Orbitals        AO
+<CWF.Guiding.AOs
+ H s1 1 s2 0
+CWF.Guiding.AOs>
+CWF.Wannier90.fileout       off
+CWF.fileout.flag            off
+CWF.Energy.Decomposition    off
+CRPA.Calc                  on
+CRPA.Input                 crpa.in

@@ -1,0 +1,27 @@
+# Lightweight normal cRPA run; no cutoff or mesh convergence claim.
+CRPA.Calc on
+CRPA.Mode cRPA
+CRPA.Subspace.Method weighted
+CRPA.Num.Bands 4
+CRPA.Qgrid 3 1 1
+CRPA.Qzero.Split 2 2 2
+CRPA.Coulomb.Method reciprocal
+CRPA.Coulomb.Cutoff.Ry 3.0
+CRPA.Coulomb.Factor direct
+CRPA.Coulomb.Fourier.Grid 24 8 16
+CRPA.Coulomb.Fourier.Lmax 4
+CRPA.Coulomb.Fourier.DK 0.05
+CRPA.Product.Tolerance 1e-6
+CRPA.Solver.Block 16
+CRPA.Qgroups 1
+CRPA.Cache.MiB 32
+CRPA.Transition.Block 32
+CRPA.Frequency.Tile 2
+CRPA.Symmetry auto
+CRPA.Auxiliary.Coefficients replicated
+CRPA.Frequency 0.0 0.0
+CRPA.Frequency 0.0 2.0
+CRPA.R 0 0 0
+CRPA.Target.Orbital 1
+CRPA.Target.Orbital 2
+CRPA.Target.Erange -5 5

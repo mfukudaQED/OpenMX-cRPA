@@ -16,7 +16,7 @@ typedef struct { double r,i; } dcomplex;
 #endif
 #endif
 
-/* Scalar periodic mode. Cartesian positions/lattice: bohr. k,q: fractional.
+/* Periodic mode. Cartesian positions/lattice: bohr. k,q: fractional.
    All dense complex matrices are column-major. AO indices are zero-based
    flattened OpenMX indices; the caller owns the global atom/AO mapping. */
 typedef struct {
@@ -31,11 +31,29 @@ typedef struct {
 typedef struct {
   int nao,nb,nw;
   double k[3],weight;
-  const dcomplex *C,*A; /* nao x nb, nao x nw */
+  const dcomplex *C,*A; /* (nspinor? nspinor:1)*nao x nb/nw */
   const double *E,*f,*df,*d; /* Ha, occupation, df/dE, target weights */
+  int nspinor; /* 0: legacy scalar (g=2); 2: explicit spinor (g=1). */
+  int collinear; /* 1: KS columns are ordered [up bands, down bands]. */
 } CRPA_State;
+/* Immutable auxiliary KS panels, indexed by global k after capture. */
+typedef struct {
+  const CRPA_State *state;
+  const dcomplex *local_base; /* Local owner memory, readable after publish. */
+  int nk,nowner,rank;
+  int *target; /* Leader ranks on the parent communicator. */
+  MPI_Win win;
+} CRPA_CoeffPanels;
 enum { CRPA_SYMMETRY_NONE=0, CRPA_SYMMETRY_AUTO=1, CRPA_SYMMETRY_TR=2, CRPA_SYMMETRY_COVARIANT=3 };
 struct CRPA_Spatial;
+/* Sparse projection in the same pair-column order as the dense tensor. */
+typedef struct {
+  int count,ncol;
+  const int *pairs;
+  const int (*entry)[2];
+  int rotation_stride; /* Columns per spatial arm; zero for unrotated selection. */
+  const dcomplex *const *rotations; /* Per-arm CWF sewing matrices; NULL entry is identity. */
+} CRPA_OutputSelection;
 typedef struct {
   int nrank,nk,np,na,nw,block,root;
   int solver_block; /* >0: distributed finite-q path; supplied-v API: distributed solve */
@@ -50,7 +68,15 @@ typedef struct {
                             Not used with supplied-v or supplied-L APIs. */
   int symmetry; /* Optional response mesh reduction; zero preserves the full mesh. */
   const struct CRPA_Spatial *generated[2]; /* Borrowed primary/auxiliary covariant plans. */
+  const CRPA_OutputSelection *output; /* Borrowed; NULL retains the dense output. */
+  const CRPA_CoeffPanels *coeff_panels; /* Borrowed, auxiliary response only. */
 } CRPA_Options;
+
+/* Preserve the successful C1 integer closed-shell path when applicable. */
+int CRPA_IsolatedClosedShell(const CRPA_State *state,double electrons);
+size_t CRPA_OutputCount(const CRPA_Options *opt);
+int CRPA_AccumulateOutputR(const CRPA_Options *opt,double qweight,const double q[3],
+                      const int R[3],const dcomplex *qmatrix,dcomplex *result);
 
 /* A real contracted PAO evaluator; xyz relative to the AO center.
    Must be safe for concurrent calls. Return NAN on invalid input. */
@@ -64,6 +90,7 @@ typedef struct {
   double cutoff_ry,dk;
   const CRPA_ReciprocalTable *table;
   double dielectric_cutoff_ry; /* 0: full Coulomb basis; positive: explicit cutoff. */
+  int overlap_check,timing_detailed; /* Optional diagnostics, zero by default. */
 } CRPA_EwaldOptions;
 
 /* CWF coefficients A=C U, where U is the actual OpenMX mixing matrix.
@@ -80,6 +107,12 @@ int CRPA_Vertex(int np,const CRPA_Pair *pair,const CRPA_State *left,
                 const CRPA_State *right,int first,int nt,dcomplex *M);
 int CRPA_FormFactor(int np,const CRPA_Pair *pair,const CRPA_State *left,
                     const CRPA_State *right,dcomplex *F);
+/* Unrotated selection for supplied-L molecular response. Columns follow pairs[]. */
+int CRPA_FormFactorSelected(int np,const CRPA_Pair *pair,const CRPA_State *left,
+                    const CRPA_State *right,const CRPA_OutputSelection *selection,dcomplex *F);
+/* Return the selected entries of F^H X, in selection->entry order. */
+int CRPA_SelectedGram(int na,const CRPA_OutputSelection *selection,
+                    const dcomplex *F,const dcomplex *X,dcomplex *out);
 
 /* v=L^H L. L returned in column-major rank x np. Absolute threshold is
    in Ha, negative eigenvalues beyond roundoff are rejected. */
@@ -87,7 +120,7 @@ int CRPA_Factor(int np,const dcomplex *v,double cutoff,int *na,dcomplex **L);
 
 /* All ranks call collectively, sharing state descriptors and map. The
    initial finite-q implementation replicates the states and L within the
-   communicator. Output (nw*nw)^2 on root only, ordered F_ca^H W F_bd
+   communicator. Dense output (nw*nw)^2 on root only, ordered F_ca^H W F_bd
    by matrix row=ca, column=bd; column pair index=a+nw*c for F_ac.
    Caller handles q weight, cell translation phase and Gamma-cell integral. */
 int CRPA_Response(MPI_Comm comm,const CRPA_Options *opt,

@@ -143,6 +143,7 @@ static dcomplex *translation_fft(const CRPA_AOPrepared *p,const CRPA_State *stat
 static int zero_transition(const CRPA_Options *o,const CRPA_State *l,
                            const CRPA_State *r,int n,int m)
 {
+  if(l->collinear&&((n<l->nb/2)!=(m<r->nb/2)))return 1;
   if(o->constrained==1&&l->d[n]==1&&r->d[m]==1)return 1;
   if(o->constrained==2&&(l->d[n]==0||r->d[m]==0))return 1;
   if(l->f[n]!=r->f[m])return 0;
@@ -152,9 +153,10 @@ static int zero_transition(const CRPA_Options *o,const CRPA_State *l,
 
 /* Each group is one k point, with its own compact left/right band count.
    The two batch calls share the same per-alpha AO blocks and scratch. */
-static void project_batch(int nk,int nao,const int *nl,const int *nr,
+static void project_batch(int nk,int nao,int ns,const int *nl,const int *nr,
                   size_t dd,size_t dc,size_t cc,dcomplex *D,dcomplex *tmp,
-                  dcomplex *out,const dcomplex *left,const dcomplex *right)
+                  dcomplex *out,const dcomplex *left,const dcomplex *right,
+                  const size_t *lo,const size_t *ro)
 {
   CBLAS_TRANSPOSE ta[CRPA_K_BATCH],tb[CRPA_K_BATCH];
   MKL_INT m[CRPA_K_BATCH],n[CRPA_K_BATCH],k[CRPA_K_BATCH],
@@ -162,17 +164,23 @@ static void project_batch(int nk,int nao,const int *nl,const int *nr,
   dcomplex alpha[CRPA_K_BATCH],beta[CRPA_K_BATCH];
   const void *a[CRPA_K_BATCH],*b[CRPA_K_BATCH];
   void *c[CRPA_K_BATCH];
-  for(int j=0;j<nk;j++){
-    ta[j]=tb[j]=CblasNoTrans;m[j]=k[j]=lda[j]=ldb[j]=ldc[j]=nao;n[j]=nr[j];
-    gs[j]=1;alpha[j]=(dcomplex){1,0};beta[j]=(dcomplex){0,0};
-    a[j]=D+(size_t)j*dd;b[j]=right+(size_t)j*dc;c[j]=tmp+(size_t)j*dc;
+  /* Use the same spatial Coulomb blocks for both spin components.
+     Sum their amplitudes before the transition outer product. */
+  for(int s=0;s<ns;s++){
+    for(int j=0;j<nk;j++){
+      ta[j]=tb[j]=CblasNoTrans;m[j]=k[j]=lda[j]=ldc[j]=nao;
+      ldb[j]=ns*nao;n[j]=nr[j];
+      gs[j]=1;alpha[j]=(dcomplex){1,0};beta[j]=(dcomplex){0,0};
+      a[j]=D+(size_t)j*dd;b[j]=right+ro[j]+s*nao;c[j]=tmp+(size_t)j*dc;
+    }
+    cblas_zgemm_batch(CblasColMajor,ta,tb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc,nk,gs);
+    for(int j=0;j<nk;j++){
+      ta[j]=CblasConjTrans;m[j]=ldc[j]=nl[j];
+      lda[j]=ns*nao;ldb[j]=nao;beta[j]=(dcomplex){s?1:0,0};
+      a[j]=left+lo[j]+s*nao;b[j]=tmp+(size_t)j*dc;c[j]=out+(size_t)j*cc;
+    }
+    cblas_zgemm_batch(CblasColMajor,ta,tb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc,nk,gs);
   }
-  cblas_zgemm_batch(CblasColMajor,ta,tb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc,nk,gs);
-  for(int j=0;j<nk;j++){
-    ta[j]=CblasConjTrans;m[j]=ldc[j]=nl[j];
-    a[j]=left+(size_t)j*dc;b[j]=tmp+(size_t)j*dc;c[j]=out+(size_t)j*cc;
-  }
-  cblas_zgemm_batch(CblasColMajor,ta,tb,m,n,k,alpha,a,lda,b,ldb,beta,c,ldc,nk,gs);
 }
 static dcomplex vertex(dcomplex l,dcomplex r,dcomplex p)
 {
@@ -1283,18 +1291,118 @@ static int screening_info(const CRPA_Grid2D *g,const char *stage,int info,int n,
   return agreed(g->comm,info!=0);
 }
 
+typedef struct {
+  CRPA_Grid2D rows;
+  CRPA_DMat a,b;
+  dcomplex *local,*sum;
+} CRPA_SelectedWork;
+
+static int selected_make(CRPA_Grid2D *g,int count,int root,CRPA_SelectedWork *w)
+{
+  w->rows=*g;w->rows.ctxt=g->handle;
+  Cblacs_gridinit(&w->rows.ctxt,"Row",g->nr,1);
+  Cblacs_gridinfo(w->rows.ctxt,&w->rows.pr,&w->rows.pc,&w->rows.ir,&w->rows.ic);
+  if((size_t)count>SIZE_MAX/sizeof(*w->local))return 1;
+  w->local=malloc((size_t)count*sizeof(*w->local));
+  if(g->rank==root)w->sum=malloc((size_t)count*sizeof(*w->sum));
+  return w->rows.pr!=g->nr||w->rows.pc!=1||w->rows.ir!=g->rank||w->rows.ic!=0||
+    !w->local||(g->rank==root&&!w->sum);
+}
+
+static void selected_free(CRPA_SelectedWork *w)
+{
+  free(w->a.v);free(w->b.v);free(w->local);free(w->sum);
+  if(w->rows.ctxt>=0)Cblacs_gridexit(w->rows.ctxt);
+}
+
+static int reserve_rows(CRPA_Grid2D *rows,int m,int n,CRPA_DMat *a)
+{
+  if(a->v&&a->m>=m&&a->n==n)return 0;
+  free(a->v);memset(a,0,sizeof(*a));
+  return alloc_mat(rows,m,n,1,a);
+}
+
+/* Co-locate the compact pair columns by screening row, then reduce only
+   the requested Hermitian products. Never form a pair-by-pair matrix. */
+static int selected_products(CRPA_Grid2D *g,CRPA_SelectedWork *w,
+    const CRPA_OutputSelection *sel,int m,CRPA_DMat *left,CRPA_DMat *right,
+    int root,int add,dcomplex *out)
+{
+  int one=1,n=sel->ncol;
+  int bad=reserve_rows(&w->rows,m,n,&w->a);
+  if(left!=right)bad|=reserve_rows(&w->rows,m,n,&w->b);
+  if(agreed(g->comm,bad))return 1;
+  F77_NAME(pzgemr2d,PZGEMR2D)(&m,&n,left->v,&one,&one,left->d,
+                            w->a.v,&one,&one,w->a.d,&g->ctxt);
+  const CRPA_DMat *b=&w->a;
+  if(left!=right){
+    F77_NAME(pzgemr2d,PZGEMR2D)(&m,&n,right->v,&one,&one,right->d,
+                              w->b.v,&one,&one,w->b.d,&g->ctxt);
+    b=&w->b;
+  }
+  int nr=CRPA_LocalSize(m,w->rows.b,w->rows.ir,w->rows.pr);
+  #pragma omp parallel for schedule(static)
+  for(int j=0;j<sel->count;j++){
+    const dcomplex *x=w->a.v+(size_t)sel->entry[j][0]*w->a.ld;
+    const dcomplex *y=b->v+(size_t)sel->entry[j][1]*b->ld;
+    double ar=0,ai=0;
+    for(int k=0;k<nr;k++){
+      ar+=x[k].r*y[k].r+x[k].i*y[k].i;
+      ai+=x[k].r*y[k].i-x[k].i*y[k].r;
+    }
+    w->local[j]=(dcomplex){ar,ai};
+  }
+  bad=MPI_Reduce(w->local,w->sum,2*sel->count,MPI_DOUBLE,MPI_SUM,root,g->comm)!=MPI_SUCCESS;
+  if(agreed(g->comm,bad))return 1;
+  if(g->rank==root)for(int j=0;j<sel->count;j++){
+    if(add){out[j].r+=w->sum[j].r;out[j].i+=w->sum[j].i;}
+    else out[j]=w->sum[j];
+  }
+  return 0;
+}
+
 /* Accumulate only the bare CWF interaction from high-G tiles.
    All matrices use the existing 2D block-cyclic grid. */
-static int high_bare(CRPA_Grid2D *g,int np,int nf,CRPA_DMat *F,
-    const CRPA_ReciprocalTable *table,int nh,const CRPA_ReciprocalG *high,
-    CRPA_DMat *GH)
+enum { HT_SETUP, HT_ALLOC, HT_MAP, HT_FILL, HT_SYNC, HT_PROJECT, HT_GRAM, HT_FREE, HT_N };
+static double ht_start(int detailed){return detailed?MPI_Wtime():0;}
+static void ht_add(int detailed,double *elapsed,double start)
 {
+  if(detailed)*elapsed+=MPI_Wtime()-start;
+}
+static int ht_agreed(MPI_Comm comm,int bad,int detailed,double *elapsed)
+{
+  double start=ht_start(detailed);
+  int all=agreed(comm,bad);
+  ht_add(detailed,elapsed,start);
+  return all;
+}
+/* Stage maxima are independent, not an additive critical path. No barriers. */
+static int ht_report(CRPA_Grid2D *g,int root,int detailed,const char *path,const double *parts)
+{
+  if(!detailed)return 0;
+  double max[HT_N];
+  const char *name[HT_N]={"setup","alloc_plan","mapping","fill_kernel","agreement","project","gram_or_selected","free"};
+  if(MPI_Reduce(parts,max,HT_N,MPI_DOUBLE,MPI_MAX,root,g->comm)!=MPI_SUCCESS)return 1;
+  if(g->rank==root){
+    printf("[cRPA] High-G detailed path=%s stage_s(root/max):",path);
+    for(int i=0;i<HT_N;i++)printf(" %s=%.6f/%.6f",name[i],parts[i],max[i]);
+    printf("\n");fflush(stdout);
+  }
+  return 0;
+}
+static int high_bare_legacy(CRPA_Grid2D *g,int np,int nf,CRPA_DMat *F,
+    const CRPA_ReciprocalTable *table,int nh,const CRPA_ReciprocalG *high,
+    CRPA_DMat *GH,int root,int detailed,double *parts)
+{
+  double stamp=ht_start(detailed);
   int bad=alloc_mat(g,nf,nf,1,GH);
-  if(agreed(g->comm,bad))return 1;
+  ht_add(detailed,parts+HT_ALLOC,stamp);
+  if(ht_agreed(g->comm,bad,detailed,parts+HT_SYNC))return 1;
   for(int first=0;first<nh;){
     int n=nh-first;if(n>256)n=256;
     CRPA_DMat BH={0},DH={0};
     int *rows=NULL;CRPA_ReciprocalG *localg=NULL;
+    stamp=ht_start(detailed);
     bad=alloc_mat(g,np,n,1,&BH);
     bad|=alloc_mat(g,n,nf,1,&DH);
     if(!bad){
@@ -1302,20 +1410,165 @@ static int high_bare(CRPA_Grid2D *g,int np,int nf,CRPA_DMat *F,
       localg=malloc((size_t)(BH.mc?BH.mc:1)*sizeof(*localg));
       bad=!rows||!localg;
     }
-    if(!agreed(g->comm,bad)){
+    ht_add(detailed,parts+HT_ALLOC,stamp);
+    if(!ht_agreed(g->comm,bad,detailed,parts+HT_SYNC)){
+      stamp=ht_start(detailed);
       for(int i=0;i<BH.mr;i++)rows[i]=row(g,i);
       for(int j=0;j<BH.mc;j++)localg[j]=high[first+col(g,j)];
-      bad=CRPA_ReciprocalFill(table,np,BH.mr,rows,BH.mc,localg,BH.ld,BH.v);
-      if(!agreed(g->comm,bad)){
+      ht_add(detailed,parts+HT_MAP,stamp);
+      if(detailed){
+        stamp=ht_start(detailed);
+        CRPA_ReciprocalRows *plan=CRPA_ReciprocalRowsMake(table,np,BH.mr,rows);
+        ht_add(detailed,parts+HT_ALLOC,stamp);
+        stamp=ht_start(detailed);
+        bad=!plan||CRPA_ReciprocalFillPrepared(plan,BH.mc,localg,BH.ld,BH.v);
+        ht_add(detailed,parts+HT_FILL,stamp);
+        stamp=ht_start(detailed);
+        CRPA_ReciprocalRowsFree(plan);
+        ht_add(detailed,parts+HT_FREE,stamp);
+      }else bad=CRPA_ReciprocalFill(table,np,BH.mr,rows,BH.mc,localg,BH.ld,BH.v);
+      if(!ht_agreed(g->comm,bad,detailed,parts+HT_SYNC)){
+        stamp=ht_start(detailed);
         gemm('C','N',n,nf,np,&BH,F,0,&DH);
+        ht_add(detailed,parts+HT_PROJECT,stamp);
+        stamp=ht_start(detailed);
         gemm('C','N',nf,nf,n,&DH,&DH,1,GH);
+        ht_add(detailed,parts+HT_GRAM,stamp);
       }else bad=1;
     }else bad=1;
+    stamp=ht_start(detailed);
     free(rows);free(localg);free(BH.v);free(DH.v);
+    ht_add(detailed,parts+HT_FREE,stamp);
     if(bad)return 1;
     first+=n;
   }
-  return 0;
+  return ht_report(g,root,detailed,"legacy256",parts);
+}
+
+/* Reuse the row plan and bounded block-cyclic workspaces over all high-G tiles. */
+#define CRPA_HIGH_TILE_MAX 1024
+#define CRPA_HIGH_TILE_BUDGET ((size_t)64*1024*1024)
+static int high_tile_fits(const CRPA_Grid2D *g,int np,int nf,int n)
+{
+  size_t br=CRPA_LocalSize(np,g->b,g->ir,g->pr);
+  size_t bc=CRPA_LocalSize(n,g->b,g->ic,g->pc);
+  size_t dr=CRPA_LocalSize(n,g->b,g->ir,g->pr);
+  size_t dc=CRPA_LocalSize(nf,g->b,g->ic,g->pc);
+  if(!br)br=1;if(!bc)bc=1;if(!dr)dr=1;if(!dc)dc=1;
+  size_t budget=CRPA_HIGH_TILE_BUDGET;
+  if(bc>budget/sizeof(CRPA_ReciprocalG))return 0;
+  budget-=bc*sizeof(CRPA_ReciprocalG);
+  if(br>budget/sizeof(dcomplex)/bc)return 0;
+  budget-=br*bc*sizeof(dcomplex);
+  return dr<=budget/sizeof(dcomplex)/dc;
+}
+
+static int high_bare(CRPA_Grid2D *g,int np,int nf,CRPA_DMat *F,
+    const CRPA_ReciprocalTable *table,int nh,const CRPA_ReciprocalG *high,
+    CRPA_DMat *GH,int root,const CRPA_OutputSelection *selection,
+    CRPA_SelectedWork *work,dcomplex *high_selected,int detailed)
+{
+  CRPA_DMat BH={0},DH={0};
+  int *rows=NULL;
+  CRPA_ReciprocalG *localg=NULL;
+  CRPA_ReciprocalRows *plan=NULL;
+  int local=nh<CRPA_HIGH_TILE_MAX?nh:CRPA_HIGH_TILE_MAX,tile=0,bad=0,tiles=0;
+  double start=MPI_Wtime(),prepare=0,fill=0,project=0,gram=0,t;
+  double parts[HT_N]={0},stamp=ht_start(detailed);
+  CRPA_F2Stats f2={0};
+  while(local>0&&!high_tile_fits(g,np,nf,local))local/=2;
+  ht_add(detailed,parts+HT_SETUP,stamp);
+  stamp=ht_start(detailed);
+  if(MPI_Allreduce(&local,&tile,1,MPI_INT,MPI_MIN,g->comm)!=MPI_SUCCESS)return 1;
+  ht_add(detailed,parts+HT_SYNC,stamp);
+  if(!tile)goto fallback;
+  stamp=ht_start(detailed);
+  bad=alloc_mat(g,np,tile,1,&BH);
+  bad|=alloc_mat(g,tile,nf,1,&DH);
+  if(!bad){
+    rows=malloc((size_t)(BH.mr?BH.mr:1)*sizeof(*rows));
+    localg=malloc((size_t)(BH.mc?BH.mc:1)*sizeof(*localg));
+    bad=!rows||!localg;
+  }
+  if(!bad){
+    for(int i=0;i<BH.mr;i++)rows[i]=row(g,i);
+    plan=CRPA_ReciprocalRowsMake(table,np,BH.mr,rows);
+    bad=!plan;
+  }
+  ht_add(detailed,parts+HT_ALLOC,stamp);
+  if(ht_agreed(g->comm,bad,detailed,parts+HT_SYNC))goto fallback;
+  if(!selection){
+    stamp=ht_start(detailed);
+    bad=alloc_mat(g,nf,nf,1,GH);
+    ht_add(detailed,parts+HT_ALLOC,stamp);
+    if(ht_agreed(g->comm,bad,detailed,parts+HT_SYNC)){bad=1;goto done;}
+  }
+  prepare=MPI_Wtime()-start;
+  for(int first=0;first<nh;){
+    int n=nh-first;if(n>tile)n=tile;
+    int nc=CRPA_LocalSize(n,g->b,g->ic,g->pc);
+    t=MPI_Wtime();
+    stamp=ht_start(detailed);
+    for(int j=0;j<nc;j++)localg[j]=high[first+col(g,j)];
+    ht_add(detailed,parts+HT_MAP,stamp);
+    stamp=ht_start(detailed);
+    bad=CRPA_ReciprocalFillPreparedStats(plan,nc,localg,BH.ld,BH.v,
+        detailed&&g->rank==root?&f2:NULL);
+    ht_add(detailed,parts+HT_FILL,stamp);
+    if(ht_agreed(g->comm,bad,detailed,parts+HT_SYNC)){bad=1;goto done;}
+    fill+=MPI_Wtime()-t;
+    /* The full-capacity descriptors also describe the leading tail submatrix.
+       Only the first n global columns/rows participate in these products. */
+    t=MPI_Wtime();
+    gemm('C','N',n,nf,np,&BH,F,0,&DH);
+    double elapsed=MPI_Wtime()-t;
+    project+=elapsed;
+    if(detailed)parts[HT_PROJECT]+=elapsed;
+    t=MPI_Wtime();
+    if(selection){
+      if(selected_products(g,work,selection,n,&DH,&DH,root,1,high_selected)){
+        bad=1;goto done;
+      }
+    }else gemm('C','N',nf,nf,n,&DH,&DH,1,GH);
+    elapsed=MPI_Wtime()-t;
+    gram+=elapsed;
+    if(detailed)parts[HT_GRAM]+=elapsed;
+    tiles++;first+=n;
+  }
+  if(g->rank==root){
+    size_t bytes=(BH.stride+DH.stride)*sizeof(dcomplex)+
+      (size_t)(BH.mc?BH.mc:1)*sizeof(*localg);
+    printf("[cRPA] H1 high-G tiles %d size %d, root tile workspace %.3f MiB, root phases s: prepare %.3f fill %.3f project %.3f Gram %.3f\n",
+      tiles,tile,(double)bytes/(1024*1024),prepare,fill,project,gram);
+    if(detailed){
+      int nr,ngroup,ncenter;
+      CRPA_ReciprocalRowsStats(plan,&nr,&ngroup,&ncenter);
+      printf("[cRPA] F1 high-G root row plan: rows=%d cached_groups=%d cached_centers=%d\n",nr,ngroup,ncenter);
+      printf("[cRPA] F2 high-G root blocks: calls=%lld columns=%lld f2_calls=%lld fallback_calls=%lld f2_columns=%lld f2_blocks=%lld shared_columns=%lld max_width=%d scratch_peak_bytes=%zu\n",
+          f2.calls,f2.columns,f2.f2_calls,f2.fallback_calls,f2.f2_columns,f2.f2_blocks,
+          f2.shared_columns,f2.max_width,f2.scratch_peak_bytes);
+    }
+    fflush(stdout);
+  }
+  goto done;
+fallback:
+  /* Fall back only before GH has been allocated or accumulated. */
+  stamp=ht_start(detailed);
+  CRPA_ReciprocalRowsFree(plan);
+  free(rows);free(localg);free(BH.v);free(DH.v);
+  ht_add(detailed,parts+HT_FREE,stamp);
+  if(selection){
+    if(g->rank==root)fprintf(stderr,"CRPA: cannot allocate bounded high-G workspace for selected output\n");
+    return 1;
+  }
+  if(g->rank==root){printf("[cRPA] H1 high-G fallback to 256-column path\n");fflush(stdout);}
+  return high_bare_legacy(g,np,nf,F,table,nh,high,GH,root,detailed,parts);
+done:
+  stamp=ht_start(detailed);
+  CRPA_ReciprocalRowsFree(plan);
+  free(rows);free(localg);free(BH.v);free(DH.v);
+  ht_add(detailed,parts+HT_FREE,stamp);
+  return bad?bad:ht_report(g,root,detailed,selection?"selected":"H1",parts);
 }
 
 static void add_high_bare(CRPA_DMat *G,const CRPA_DMat *GH)
@@ -1328,14 +1581,59 @@ static void add_high_bare(CRPA_DMat *G,const CRPA_DMat *GH)
   }
 }
 
+/* Fetch runs of selected columns into the existing packed AO buffers.
+   Destinations remain live until the enclosing batch is flushed. */
+static void panel_get(const CRPA_CoeffPanels *p,int k,int nao,int nb,
+                      const int *map,dcomplex *dst,MPI_Comm comm,
+                      unsigned long long *rma,unsigned long long *local)
+{
+  int rank=p->target[k%p->nowner];
+  size_t column=(size_t)nao*sizeof(dcomplex);
+  MPI_Aint off=(MPI_Aint)(k/p->nowner)*nb*column;
+  for(int n=0;n<nb;){
+    if(map[n]<0){n++;continue;}
+    int end=n+1;
+    while(end<nb&&map[end]==map[n]+end-n)end++;
+    int count=(int)((size_t)(end-n)*column);
+    dcomplex *out=dst+(size_t)map[n]*nao;
+    MPI_Aint src=off+(MPI_Aint)n*column;
+    if(rank==p->rank){
+      if(!p->local_base)MPI_Abort(comm,1);
+      memcpy(out,(const unsigned char*)p->local_base+src,(size_t)count);
+      *local+=(unsigned long long)count;
+    }else{
+      int rc=MPI_Get(out,count,MPI_BYTE,rank,src,count,MPI_BYTE,p->win);
+      if(rc!=MPI_SUCCESS)MPI_Abort(comm,rc);
+      *rma+=(unsigned long long)count;
+    }
+    n=end;
+  }
+}
+
+static int panel_bcast(MPI_Comm comm,dcomplex *v,size_t n)
+{
+  unsigned char *p=(unsigned char*)v;
+  size_t left=n*sizeof(*v);
+  while(left){
+    int count=left>INT_MAX?INT_MAX:(int)left;
+    int rc=MPI_Bcast(p,count,MPI_BYTE,0,comm);
+    if(rc!=MPI_SUCCESS)return 1;
+    p+=count;left-=(size_t)count;
+  }
+  return 0;
+}
+
 static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const int *kq,
                   const CRPA_Pair *pair,CRPA_DMat *B,int nfreq,const dcomplex *frequency,
                   dcomplex *bare,dcomplex *screened,const CRPA_AOPrepared *prep,const CRPA_Little *little,int split,
                   const CRPA_GramBlocks *multi,const CRPA_ReciprocalTable *table,
-                  int nh,const CRPA_ReciprocalG *high)
+                  int nh,const CRPA_ReciprocalG *high,int detailed)
 {
   CRPA_DMat F={0},FH={0},MH={0},MW={0},P={0},X={0},G={0},GH={0};
   CRPA_DMat bc={0},proj={0},lx={0};
+  CRPA_SelectedWork work={0};work.rows.ctxt=-1;
+  const CRPA_OutputSelection *selection=o->output;
+  dcomplex *high_selected=NULL,*rot_l=NULL,*rot_r=NULL;
   dcomplex *local_gram=NULL;int local_backend=0,local_used=0;
   CRPA_SymWork sw={0};CRPA_Little mirror={0};int use_little=0;
   CRPA_Grid2D cg=*g,rg=*g;
@@ -1347,10 +1645,17 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
   int maxpair=0,use_blas=0,use_fft=0;
   const size_t contract_budget=(size_t)64*1024*1024;
   int nao=state[0].nao,nb2=0,nthreads=1;
+  int ns=state[0].nspinor?2:1;
+  if(nao<=0||nao>INT_MAX/2)return 1;
+  int ncoef=ns*nao;
+  const CRPA_CoeffPanels *panels=o->coeff_panels;
+  MPI_Comm panel_node=MPI_COMM_NULL;
+  int panel_rank=0;
 #ifdef _OPENMP
   nthreads=omp_get_max_threads();
 #endif
-  int na=o->na,np=o->np,nf=o->nw*o->nw,nb=state[0].nb,nt=o->block;
+  int na=o->na,np=o->np,nf=selection?selection->ncol:o->nw*o->nw;
+  int nb=state[0].nb,nt=o->block;
   CRPA_GramBlocks blocks={1,{na}};
   if(split>0){blocks.n=2;blocks.end[0]=split;blocks.end[1]=na;}
   if(multi&&multi->n>1)blocks=*multi;
@@ -1358,9 +1663,13 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
   int local_nt=0;
   int tile=o->frequency_tile>0?o->frequency_tile:1,bad=0,info=0,one=1;
   if(tile>nfreq)tile=nfreq;
+  if(ns==2&&(panels||(little&&little->n>1)||split||(multi&&multi->n>1)||
+     o->symmetry!=CRPA_SYMMETRY_NONE))bad=1;
+  if(panels&&(panels->state!=state||panels->nk!=o->nk||panels->nowner<=0||!panels->target||
+      nao<=0||nb<=0||(size_t)nao>INT_MAX/sizeof(dcomplex)/(size_t)nb))bad=1;
   for(int iw=0;iw<nfreq;iw++){
     CRPA_Options oz=*o;oz.z=frequency[iw];
-    if(CRPA_ValidateResponse(&oz,state,kq,pair))bad=1;
+    if(CRPA_ValidateResponseStorage(&oz,state,kq,pair,panels!=NULL))bad=1;
   }
   if(agreed(g->comm,bad))return 1;
   nb2=nb*nb;
@@ -1381,51 +1690,102 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
     if(limit>(size_t)capacity)limit=capacity;
     if(limit>(size_t)nt)nt=(int)limit;
   }
-  if((size_t)nf>SIZE_MAX/(size_t)nf/sizeof(*buf)||(size_t)nfreq>SIZE_MAX/(size_t)nf/(size_t)nf/sizeof(*buf))return 1;
+  size_t output=CRPA_OutputCount(o);
+  if(!output||output>SIZE_MAX/(size_t)nfreq/sizeof(*buf))return 1;
   bad=alloc_mat(g,np,nf,1,&F);
   bad|=alloc_mat(g,na,nf,1,&FH);
   bad|=alloc_mat(g,na,nt,1,&MH);
   bad|=alloc_mat(g,na,nt,1,&MW);
   bad|=alloc_mat(g,na,na,tile,&P);
   bad|=alloc_mat(g,na,nf,1,&X);
-  bad|=alloc_mat(g,nf,nf,1,&G);
-  size_t nbuf=(size_t)nf*nf;if(nbuf>CRPA_OUTPUT_TILE)nbuf=CRPA_OUTPUT_TILE;
-  buf=malloc(nbuf*sizeof(*buf));
+  if(selection){
+    if(selection->rotations){
+      if(ncoef<=0||(size_t)ncoef>SIZE_MAX/(size_t)o->nw/sizeof(*rot_l))bad=1;
+      else{
+        size_t n=(size_t)ncoef*o->nw;
+        rot_l=malloc(n*sizeof(*rot_l));rot_r=malloc(n*sizeof(*rot_r));
+        bad|=!rot_l||!rot_r;
+      }
+    }
+    bad|=selected_make(g,selection->count,o->root,&work);
+    if(nh>0&&g->rank==o->root){
+      high_selected=calloc(output,sizeof(*high_selected));bad|=!high_selected;
+    }
+  }else{
+    bad|=alloc_mat(g,nf,nf,1,&G);
+    size_t nbuf=output<CRPA_OUTPUT_TILE?output:CRPA_OUTPUT_TILE;
+    buf=malloc(nbuf*sizeof(*buf));bad|=!buf;
+  }
   if((size_t)prep->nr>SIZE_MAX/sizeof(*ph)/(size_t)kb)bad=1;
   else ph=malloc((size_t)prep->nr*kb*sizeof(*ph));
   if(P.mr>INT_MAX-g->b)bad=1;
   else piv=malloc((size_t)(P.mr+g->b)*sizeof(*piv));
-  bad|=!buf||!ph||!piv;
+  bad|=!ph||!piv;
   if(agreed(g->comm,bad)){bad=1;goto done;}
   double fstart=MPI_Wtime();
   if(g->rank==o->root){printf("[cRPA] CWF form factor started\n");fflush(stdout);}
   /* Each entry of F is accumulated once, on its owner, over the full k mesh. */
-  for(int k=0;k<o->nk;k++){
-    const CRPA_State *l=state+k,*r=state+kq[k];
-    const dcomplex *pk=phases(prep,state,kq[k],ph);
-    #pragma omp parallel for schedule(static)
-    for(int j=0;j<F.mc;j++){
-      int jt=col(g,j),a=jt%o->nw,c=jt/o->nw;
-      for(int i=0;i<F.mr;i++){
-        const CRPA_Pair *p=pair+row(g,i);
-        dcomplex z=vertex(l->A[p->mu+(size_t)a*l->nao],r->A[p->nu+(size_t)c*r->nao],pk[prep->rid[row(g,i)]]);
-        dcomplex *f=F.v+i+(size_t)j*F.ld;
-        f->r+=l->weight*z.r;f->i+=l->weight*z.i;
+  int stride=selection&&selection->rotations?selection->rotation_stride:nf;
+  const dcomplex unit={1,0},zero={0,0};
+  for(int arm=0;arm<nf/stride;arm++){
+    int lo=arm*stride,hi=lo+stride,has_columns=0;
+    const dcomplex *u=selection&&selection->rotations?selection->rotations[arm]:NULL;
+    for(int j=0;j<F.mc;j++)if(col(g,j)>=lo&&col(g,j)<hi){has_columns=1;break;}
+    if(!has_columns||!F.mr)continue;
+    for(int k=0;k<o->nk;k++){
+      const CRPA_State *l=state+k,*r=state+kq[k];
+      const dcomplex *lc=l->A,*rc=r->A;
+      const dcomplex *pk=phases(prep,state,kq[k],ph);
+      /* F uses conj(A_left) A_right. Both A U^H factors give F D^H,
+         equivalent to D W D^H after the screened/bare inner product. */
+      if(u){
+        cblas_zgemm(CblasColMajor,CblasNoTrans,CblasConjTrans,
+            ncoef,o->nw,o->nw,&unit,lc,ncoef,u,o->nw,&zero,rot_l,ncoef);
+        cblas_zgemm(CblasColMajor,CblasNoTrans,CblasConjTrans,
+            ncoef,o->nw,o->nw,&unit,rc,ncoef,u,o->nw,&zero,rot_r,ncoef);
+        lc=rot_l;rc=rot_r;
+      }
+      #pragma omp parallel for schedule(static)
+      for(int j=0;j<F.mc;j++){
+        int jt=col(g,j);
+        if(jt<lo||jt>=hi)continue;
+        if(selection)jt=selection->pairs[jt];
+        int a=jt%o->nw,c=jt/o->nw;
+        for(int i=0;i<F.mr;i++){
+          const CRPA_Pair *p=pair+row(g,i);
+          dcomplex z=vertex(lc[p->mu+(size_t)a*ncoef],rc[p->nu+(size_t)c*ncoef],pk[prep->rid[row(g,i)]]);
+          if(ns==2){
+            dcomplex zz=vertex(lc[p->mu+nao+(size_t)a*ncoef],rc[p->nu+nao+(size_t)c*ncoef],pk[prep->rid[row(g,i)]]);
+            z.r+=zz.r;z.i+=zz.i;
+          }
+          dcomplex *f=F.v+i+(size_t)j*F.ld;
+          f->r+=l->weight*z.r;f->i+=l->weight*z.i;
+        }
       }
     }
   }
+  free(rot_l);free(rot_r);rot_l=rot_r=NULL;
   if(nh>0){
     double hstart=MPI_Wtime();
-    if(high_bare(g,np,nf,&F,table,nh,high,&GH)){bad=1;goto done;}
+    if(high_bare(g,np,nf,&F,table,nh,high,&GH,o->root,selection,&work,high_selected,detailed)){
+      bad=1;goto done;
+    }
     if(g->rank==o->root){printf("[cRPA] High-G bare accumulation completed G=%d %.3f s\n",nh,MPI_Wtime()-hstart);fflush(stdout);}
   }
   gemm('C','N',na,nf,np,B,&F,0,&FH);
   free(F.v);F.v=NULL;
-  gemm('C','N',nf,nf,na,&FH,&FH,0,&G);
-  add_high_bare(&G,&GH);
-  if(gather(g,&G,o->root,bare,buf)){bad=1;goto done;}
+  if(selection){
+    if(selected_products(g,&work,selection,na,&FH,&FH,o->root,0,bare)){bad=1;goto done;}
+    if(high_selected)for(size_t j=0;j<output;j++){
+      bare[j].r+=high_selected[j].r;bare[j].i+=high_selected[j].i;
+    }
+  }else{
+    gemm('C','N',nf,nf,na,&FH,&FH,0,&G);
+    add_high_bare(&G,&GH);
+    if(gather(g,&G,o->root,bare,buf)){bad=1;goto done;}
+  }
   if(g->rank==o->root)for(int iw=1;iw<nfreq;iw++)
-    memcpy(bare+(size_t)iw*nf*nf,bare,(size_t)nf*nf*sizeof(*bare));
+    memcpy(bare+(size_t)iw*output,bare,output*sizeof(*bare));
   if(g->rank==o->root){printf("[cRPA] CWF form factor completed %.3f s\n",MPI_Wtime()-fstart);fflush(stdout);}
   /* Redistribute the factor once: each rank owns complete pair columns
      for its alpha indices. A second 1D grid owns the corresponding rows
@@ -1445,17 +1805,25 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
   if(dd>SIZE_MAX-dc||dd+dc>SIZE_MAX-cc)bad=1;
   else per=dd+dc+cc;
   if(nthreads<=0||!per||per>SIZE_MAX/sizeof(dcomplex)/(size_t)nthreads/(size_t)kb||
-     dc>SIZE_MAX/sizeof(dcomplex)/(size_t)kb||
+     dc>SIZE_MAX/sizeof(dcomplex)/(size_t)kb/(size_t)ns||
      (size_t)capacity>SIZE_MAX/sizeof(dcomplex)/(size_t)tile)bad=1;
   if(!bad){
     scratch=malloc(per*(size_t)nthreads*kb*sizeof(*scratch));
     weights=malloc((size_t)capacity*tile*sizeof(*weights));
     selected=malloc((size_t)capacity*sizeof(*selected));
     lmap=malloc((size_t)nb*sizeof(*lmap));rmap=malloc((size_t)nb*sizeof(*rmap));
-    left=malloc(dc*(size_t)kb*sizeof(*left));right=malloc(dc*(size_t)kb*sizeof(*right));
+    left=malloc(dc*(size_t)kb*ns*sizeof(*left));
+    right=malloc(dc*(size_t)kb*ns*sizeof(*right));
     bad=!scratch||!weights||!selected||!lmap||!rmap||!left||!right||bc.mc!=proj.mr;
   }
   if(agreed(g->comm,bad)){bad=1;goto done;}
+  if(panels){
+    /* Physical nodes can host independent q groups; scope broadcasts to g->comm. */
+    int rc=MPI_Comm_split_type(g->comm,MPI_COMM_TYPE_SHARED,g->rank,MPI_INFO_NULL,&panel_node);
+    if(rc!=MPI_SUCCESS)MPI_Abort(g->comm,rc);
+    rc=MPI_Comm_rank(panel_node,&panel_rank);
+    if(rc!=MPI_SUCCESS)MPI_Abort(g->comm,rc);
+  }
   /* Cache raw weights for four existing batches, without expanding the
      AO or projected-transition tiles. The selection buffers stay bounded. */
   const int window_batches=4;
@@ -1526,7 +1894,8 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
   }
   for(int base=0;base<nfreq;){
     int count=nfreq-base;if(count>tile)count=tile;
-    double pstart=MPI_Wtime(),times[6]={0},max_times[6]={0};
+    double pstart=MPI_Wtime(),times[7]={0},max_times[7]={0};
+    unsigned long long panel_bytes[3]={0}; /* MPI Get, direct load, broadcast payload. */
     int window_start=0,window_end=0,selection_calls=0;
     memset(P.v,0,P.stride*(size_t)count*sizeof(*P.v));
     for(int firstk=0;firstk<o->nk;){
@@ -1562,6 +1931,8 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
       }
       int active=0,nsel=0,offset[CRPA_K_BATCH+1]={0},right_index[CRPA_K_BATCH];
       int nl[CRPA_K_BATCH],nr[CRPA_K_BATCH];
+      size_t lo[CRPA_K_BATCH],ro[CRPA_K_BATCH],npack_l=0,npack_r=0;
+      unsigned long long previous_rma=panel_bytes[0];
       const dcomplex *pk[CRPA_K_BATCH];
       /* Form the union of nonzero columns before contracting any AO data. */
       for(int j=0;j<nk;j++){
@@ -1591,17 +1962,29 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
           if(!keep)continue;
           if(lmap[n]<0){
             lmap[n]=nleft++;
-            memcpy(left+(size_t)active*dc+(size_t)lmap[n]*nao,
-                   l->C+(size_t)n*nao,(size_t)nao*sizeof(*left));
+            if(!panels)memcpy(left+(size_t)active*dc*ns+(size_t)lmap[n]*ncoef,
+                   l->C+(size_t)n*ncoef,(size_t)ncoef*sizeof(*left));
           }
           if(rmap[m]<0){
             rmap[m]=nright++;
-            memcpy(right+(size_t)active*dc+(size_t)rmap[m]*nao,
-                   r->C+(size_t)m*nao,(size_t)nao*sizeof(*right));
+            if(!panels)memcpy(right+(size_t)active*dc*ns+(size_t)rmap[m]*ncoef,
+                   r->C+(size_t)m*ncoef,(size_t)ncoef*sizeof(*right));
           }
           selected[nsel++]=n*nb+m;
         }
         if(nsel==begin)continue;
+        lo[active]=panels?npack_l:(size_t)active*dc*ns;
+        ro[active]=panels?npack_r:(size_t)active*dc*ns;
+        if(panels){
+          if(!panel_rank){
+            double io=MPI_Wtime();
+            panel_get(panels,k,nao,nb,lmap,left+npack_l,g->comm,panel_bytes,panel_bytes+1);
+            panel_get(panels,kq[k],nao,nb,rmap,right+npack_r,g->comm,panel_bytes,panel_bytes+1);
+            times[6]+=MPI_Wtime()-io;
+          }
+          npack_l+=(size_t)nleft*nao;
+          npack_r+=(size_t)nright*nao;
+        }
         for(int t=begin;t<nsel;t++){
           int ix=selected[t];
           selected[t]=lmap[ix/nb]+rmap[ix%nb]*nleft;
@@ -1617,6 +2000,19 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
         times[5]+=MPI_Wtime()-sync_start;selection_calls++;
       }
       times[0]+=MPI_Wtime()-tick;
+      if(panels&&active){
+        double io=MPI_Wtime();
+        if(!panel_rank){
+          if(panel_bytes[0]!=previous_rma){
+            int rc=MPI_Win_flush_all(panels->win);
+            if(rc!=MPI_SUCCESS)MPI_Abort(g->comm,rc);
+          }
+          panel_bytes[2]+=(unsigned long long)(npack_l+npack_r)*sizeof(dcomplex);
+        }
+        if(panel_bcast(panel_node,left,npack_l)||
+           panel_bcast(panel_node,right,npack_r))MPI_Abort(g->comm,1);
+        times[6]+=MPI_Wtime()-io;
+      }
       if(nsel){
         tick=MPI_Wtime();
         if(use_blas){
@@ -1668,7 +2064,7 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
               x->r+=sum[j].r;x->i+=sum[j].i;
             }
           }
-          project_batch(active,nao,nl,nr,dd,dc,cc,D,tmp,out,left,right);
+          project_batch(active,nao,ns,nl,nr,dd,dc,cc,D,tmp,out,left,right,lo,ro);
           for(int j=0;j<active;j++)for(int t=offset[j];t<offset[j+1];t++)
             proj.v[al+(size_t)t*proj.ld]=out[(size_t)j*cc+selected[t]];
         }
@@ -1766,7 +2162,15 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
       }else if(little_average(g,&pi,little,&sw)){bad=1;goto done;}
     }
     times[4]=MPI_Wtime()-avg_start;
-    if(MPI_Reduce(times,max_times,6,MPI_DOUBLE,MPI_MAX,o->root,g->comm)!=MPI_SUCCESS){bad=1;goto done;}
+    if(MPI_Reduce(times,max_times,panels?7:6,MPI_DOUBLE,MPI_MAX,o->root,g->comm)!=MPI_SUCCESS){bad=1;goto done;}
+    if(panels){
+      unsigned long long total[3]={0};
+      if(MPI_Reduce(panel_bytes,total,3,MPI_UNSIGNED_LONG_LONG,MPI_SUM,o->root,g->comm)!=MPI_SUCCESS){
+        bad=1;goto done;
+      }
+      if(g->rank==o->root)printf("[cRPA] Auxiliary KS panels: %llu MPI Get bytes, %llu direct bytes, %llu broadcast payload bytes, max panel I/O %.3f s\n",
+                                total[0],total[1],total[2],max_times[6]);
+    }
     if(g->rank==o->root){
       printf("[cRPA] Polarization phases (max rank s): select %.3f contract/project %.3f redistribute %.3f Gram %.3f symmetry %.3f\n",
              max_times[0],max_times[1],max_times[2],max_times[3],max_times[4]);
@@ -1813,16 +2217,24 @@ static int response(CRPA_Grid2D *g,CRPA_Options *o,const CRPA_State *state,const
         F77_NAME(pzgesv,PZGESV)(&na,&nf,pi.v,&one,&one,pi.d,piv,X.v,&one,&one,X.d,&info);
         if(screening_info(g,"PZGESV",info,na,one)){bad=1;goto done;}
       }
-      gemm('C','N',nf,nf,na,&FH,&X,0,&G);
-      add_high_bare(&G,&GH);
-      if(gather(g,&G,o->root,g->rank==o->root?screened+(size_t)(base+iw)*nf*nf:NULL,buf)){
-        bad=1;goto done;
+      dcomplex *out=g->rank==o->root?screened+(size_t)(base+iw)*output:NULL;
+      if(selection){
+        if(selected_products(g,&work,selection,na,&FH,&X,o->root,0,out)){bad=1;goto done;}
+        if(high_selected)for(size_t j=0;j<output;j++){
+          out[j].r+=high_selected[j].r;out[j].i+=high_selected[j].i;
+        }
+      }else{
+        gemm('C','N',nf,nf,na,&FH,&X,0,&G);
+        add_high_bare(&G,&GH);
+        if(gather(g,&G,o->root,out,buf)){bad=1;goto done;}
       }
     }
     if(g->rank==o->root){printf("[cRPA] Screening completed\n");fflush(stdout);}
     base+=count;
   }
 done:
+  if(panel_node!=MPI_COMM_NULL)MPI_Comm_free(&panel_node);
+  selected_free(&work);free(high_selected);free(rot_l);free(rot_r);
   free(F.v);free(FH.v);free(MH.v);free(MW.v);free(P.v);free(X.v);free(G.v);free(GH.v);
   free(bc.v);free(proj.v);free(lx.v);free(local_gram);free(scratch);free(weights);free(weight_window);free(selected);
   free(left);free(right);free(lmap);free(rmap);
@@ -1849,6 +2261,23 @@ int CRPA_DistributedQ(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
       !isfinite(cutoff)||cutoff<0||!isfinite(opt.chol_trace_tol)||opt.chol_trace_tol<0||
       (opt.chol_trace_tol>0&&(cutoff<=0||opt.chol_trace_tol>cutoff))||opt.root<0||opt.root>=g.nr||
       opt.response||(g.rank==opt.root&&(!bare||!screened))||sizeof(dcomplex)!=2*sizeof(double);
+  if(!bad&&opt.coeff_panels){
+    bad=opt.symmetry!=CRPA_SYMMETRY_COVARIANT||!ewald->reciprocal||ewald->reciprocal_cholesky;
+    for(int iw=0;!bad&&iw<nfreq;iw++)if(frequency[iw].r!=0||frequency[iw].i!=0)bad=1;
+  }
+  if(!bad&&opt.output){
+    const CRPA_OutputSelection *selection=opt.output;
+    bad=(opt.symmetry!=CRPA_SYMMETRY_NONE&&opt.symmetry!=CRPA_SYMMETRY_COVARIANT)||
+        !ewald->reciprocal||ewald->reciprocal_cholesky||
+        opt.nw<=0||opt.nw>46340||selection->count<=0||selection->count>INT_MAX/2||
+        selection->ncol<=0||!selection->pairs||!selection->entry||
+        (selection->rotations&&(selection->rotation_stride<=0||
+                                selection->ncol%selection->rotation_stride));
+    for(int j=0;!bad&&j<selection->ncol;j++)
+      if(selection->pairs[j]<0||selection->pairs[j]>=opt.nw*opt.nw)bad=1;
+    for(int j=0;!bad&&j<selection->count;j++)for(int k=0;k<2;k++)
+      if(selection->entry[j][k]<0||selection->entry[j][k]>=selection->ncol)bad=1;
+  }
   if(agreed(comm,bad))return 1;
   g.b=opt.solver_block;if(g.b>opt.np)g.b=opt.np;
   CRPA_GridShape(g.nr,&g.pr,&g.pc);
@@ -1942,13 +2371,13 @@ int CRPA_DistributedQ(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
     if(agreed(comm,bad)){little_free(&little);free(high);bad=1;goto done;}
     opt.na=ng;
     if(g.rank==opt.root){printf("[cRPA] Reciprocal Coulomb factor completed G=%d %.3f s\n",ng,MPI_Wtime()-start);fflush(stdout);}
-    bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,&little,split,&multi,ewald->table,nh,high);
+    bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,&little,split,&multi,ewald->table,nh,high,ewald->timing_detailed);
     little_free(&little);free(high);goto done;
   }
   if(ewald->reciprocal&&opt.chol_trace_tol<=0){bad=1;goto done;}
   if(opt.chol_trace_tol>0){
     if(factor_pivoted(&g,&opt,pair,ao,a,b,q,orbital,ctx,ewald,&B,cache)){bad=1;goto done;}
-    bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,NULL,0,NULL,NULL,0,NULL);
+    bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,NULL,0,NULL,NULL,0,NULL,0);
     goto done;
   }
   bad=alloc_mat(&g,opt.np,opt.np,1,&v);
@@ -1962,7 +2391,7 @@ int CRPA_DistributedQ(MPI_Comm comm,CRPA_Options opt,const CRPA_State *state,
   if(agreed(comm,bad)){bad=1;goto done;}
   free(rows);rows=NULL;free(cols);cols=NULL;
   if(factor(&g,&v,cutoff,&B,&opt.na)){bad=1;goto done;}
-  bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,NULL,0,NULL,NULL,0,NULL);
+  bad=response(&g,&opt,state,kq,pair,&B,nfreq,frequency,bare,screened,prep,NULL,0,NULL,NULL,0,NULL,0);
 done:
   free(rows);free(cols);free(v.v);free(B.v);
   if(g.ctxt>=0)Cblacs_gridexit(g.ctxt);

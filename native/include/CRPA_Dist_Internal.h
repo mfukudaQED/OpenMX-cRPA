@@ -43,7 +43,9 @@ int CRPA_TransitionWeight(const CRPA_Options *o,const CRPA_State *l,const CRPA_S
                   int n,int m,dcomplex *w);
 int CRPA_ValidateResponse(const CRPA_Options *o,const CRPA_State *s,const int *kq,
                     const CRPA_Pair *p);
-/* Certified unitary spatial operations on a particular electronic mesh.
+int CRPA_ValidateResponseStorage(const CRPA_Options *o,const CRPA_State *s,const int *kq,
+                              const CRPA_Pair *p,int distributed_c);
+/* Certified spatial or magnetic operations on a particular electronic mesh.
    Q acts on fractional reciprocal coordinates; t is Cartesian bohr.
    U is the constant CWF sewing matrix after a common lattice shift. */
 typedef struct {
@@ -51,11 +53,18 @@ typedef struct {
   double O[3][3],t[3];
   dcomplex *U;
   int *kmap;
+  int antiunitary; /* Q/O include the antiunitary sign. */
 } CRPA_SpatialOp;
 typedef struct CRPA_Spatial {
   int n,nw,nk;
   CRPA_SpatialOp *op;
 } CRPA_Spatial;
+void CRPA_SpinRotation(const double O[3][3],int collinear,int anti,dcomplex u[4]);
+/* rhs contains transformed C and A in columns [0,n) and [n+nw,n+2*nw). */
+int CRPA_SpinorSewing(const CRPA_State *a,const CRPA_State *b,int anti,int constrained,double kbt,
+                     dcomplex *lu,dcomplex *rhs,dcomplex *U,int *ip);
+void CRPA_SpatialTensor(int nw,const dcomplex *U,const dcomplex *src,dcomplex *dst,
+                       dcomplex *tmp,dcomplex *D,int transpose);
 /* Mesh-owned, q-independent AO contraction indices and optional phases. */
 typedef struct {
   int nr,ng;
@@ -100,8 +109,33 @@ int CRPA_HarmonicRotation(const double O[3][3],double H[4][7][7]);
 int CRPA_GMap(const CRPA_SpatialOp *op,const double q[3],const double target[3],
     int ng,const CRPA_ReciprocalG *G,int nt,const CRPA_ReciprocalG *H,int *map);
 void CRPA_ReciprocalFree(CRPA_ReciprocalTable *t);
+/* Primary scalar KS mesh: unweighted K=0 overlap, independent of Coulomb. */
+int CRPA_ReciprocalOverlapCheck(MPI_Comm comm,int root,const CRPA_ReciprocalTable *t,
+    const CRPA_Pair *pair,int nk,const CRPA_State *state);
 int CRPA_ReciprocalList(const double a[3][3],const double b[3][3],
     const double q[3],double cutoff_ry,int *ng,CRPA_ReciprocalG **G);
+/* The table and caller-owned rows must remain unchanged until plan release. */
+typedef struct CRPA_ReciprocalRows CRPA_ReciprocalRows;
+CRPA_ReciprocalRows *CRPA_ReciprocalRowsMake(const CRPA_ReciprocalTable *t,int np,int nr,const int *rows);
+void CRPA_ReciprocalRowsFree(CRPA_ReciprocalRows *plan);
+/* Local prepared-row metadata; zero means the optional cache is inactive. */
+void CRPA_ReciprocalRowsStats(const CRPA_ReciprocalRows *plan,int *nr,int *ngroup,int *ncenter);
+/* Optional caller-owned local F2 counters (zero-initialize before use). */
+typedef struct {
+  long long calls,columns,f2_calls,fallback_calls,f2_columns,f2_blocks,shared_columns;
+  int max_width;
+  size_t scratch_peak_bytes;
+} CRPA_F2Stats;
+int CRPA_ReciprocalFillPreparedStats(const CRPA_ReciprocalRows *plan,
+    int ng,const CRPA_ReciprocalG *G,int ld,dcomplex *X,CRPA_F2Stats *stats);
+int CRPA_ReciprocalFillPrepared(const CRPA_ReciprocalRows *plan,
+    int ng,const CRPA_ReciprocalG *G,int ld,dcomplex *X);
 int CRPA_ReciprocalFill(const CRPA_ReciprocalTable *t,int np,int nr,const int *rows,
     int ng,const CRPA_ReciprocalG *G,int ld,dcomplex *X);
+int CRPA_BuildIsolatedPairs(int nao,const CRPA_AO *ao,int *np,CRPA_Pair **pairs);
+int CRPA_IsolatedCoulomb(MPI_Comm comm,int root,int np,const CRPA_ReciprocalTable *table,
+    const CRPA_EwaldOptions *o,dcomplex *v);
+int CRPA_ResponseIsolatedBatch(MPI_Comm comm,const CRPA_Options *o,
+    const CRPA_State *state,const CRPA_Pair *pair,const dcomplex *L,
+    int nfreq,const dcomplex *frequency,dcomplex *bare,dcomplex *screened);
 #endif
